@@ -14,6 +14,8 @@ class PumpHistoryResult(private val aapsLogger: AAPSLogger, searchEntry: PumpHis
 
     var isSearchFinished = false
         private set
+    var wasSuccessful = false
+        private set
     private val searchEntry: PumpHistoryEntry? = null
     private var searchDate: Long? = null
     private var searchType = SearchType.None
@@ -25,6 +27,17 @@ class PumpHistoryResult(private val aapsLogger: AAPSLogger, searchEntry: PumpHis
         //aapsLogger.debug(LTag.PUMPCOMM,"PumpHistoryResult. Unprocessed entries: {}", MedtronicUtil.getGsonInstance().toJson(entries));
         processEntries()
     }
+
+    fun markSuccessful() {
+        wasSuccessful = true
+    }
+
+    fun markEndReached() {
+        isSearchFinished = true
+    }
+
+    val hasSearchTarget: Boolean
+        get() = searchType != SearchType.None
 
     // TODO Bug #145 need to check if we had timeChange that went -1, that situation needs to be evaluated separately
     private fun processEntries() {
@@ -86,6 +99,7 @@ class PumpHistoryResult(private val aapsLogger: AAPSLogger, searchEntry: PumpHis
             ", searchDate=" + searchDate +  //
             ", searchType=" + searchType +  //
             ", searchFinished=" + isSearchFinished +  //
+            ", successful=" + wasSuccessful +  //
             "]"
     }
 
@@ -94,7 +108,7 @@ class PumpHistoryResult(private val aapsLogger: AAPSLogger, searchEntry: PumpHis
      * @return
      */
     val latestEntry: PumpHistoryEntry?
-        get() = if (validEntries.isEmpty()) null else validEntries[0]
+        get() = validEntries.filter { it.atechDateTime != 0L }.maxByOrNull { it.atechDateTime }
 
     // val isSearchRequired: Boolean
     //     get() = searchType != SearchType.None

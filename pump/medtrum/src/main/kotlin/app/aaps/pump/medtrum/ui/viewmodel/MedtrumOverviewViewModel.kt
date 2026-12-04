@@ -13,6 +13,7 @@ import app.aaps.pump.medtrum.MedtrumPump
 import app.aaps.pump.medtrum.R
 import app.aaps.pump.medtrum.code.ConnectionState
 import app.aaps.pump.medtrum.code.EventType
+import app.aaps.pump.medtrum.comm.enums.BasalType
 import app.aaps.pump.medtrum.comm.enums.MedtrumPumpState
 import app.aaps.pump.medtrum.comm.enums.ModelType
 import app.aaps.pump.medtrum.ui.MedtrumBaseNavigator
@@ -88,6 +89,14 @@ class MedtrumOverviewViewModel @Inject constructor(
     val activeBolusStatus: LiveData<String>
         get() = _activeBolusStatus
 
+    private val _pumpStateText = SingleLiveEvent<String>()
+    val pumpStateText: LiveData<String>
+        get() = _pumpStateText
+
+    private val _basalTypeText = SingleLiveEvent<String>()
+    val basalTypeText: LiveData<String>
+        get() = _basalTypeText
+
     init {
         scope.launch {
             medtrumPump.connectionStateFlow.collect { state ->
@@ -123,11 +132,17 @@ class MedtrumOverviewViewModel @Inject constructor(
         scope.launch {
             medtrumPump.pumpStateFlow.collect { state ->
                 aapsLogger.debug(LTag.PUMP, "MedtrumViewModel pumpStateFlow: $state")
+                _pumpStateText.postValue(pumpStateText(state))
                 _canDoResetAlarms.postValue(
                     medtrumPump.pumpState.isSuspendedByPump()
                 )
 
                 updateGUI()
+            }
+        }
+        scope.launch {
+            medtrumPump.lastBasalTypeFlow.collect { type ->
+                _basalTypeText.postValue(basalTypeText(type))
             }
         }
         scope.launch {
@@ -177,6 +192,79 @@ class MedtrumOverviewViewModel @Inject constructor(
         } else {
             _eventHandler.postValue(UIEvent(EventType.CHANGE_PATCH_CLICKED))
         }
+    }
+
+    private fun pumpStateText(state: MedtrumPumpState): String = when (state) {
+        MedtrumPumpState.NONE                 -> rh.gs(R.string.pump_state_none)
+        MedtrumPumpState.IDLE                 -> rh.gs(R.string.pump_state_idle)
+        MedtrumPumpState.FILLED               -> rh.gs(R.string.pump_state_filled)
+        MedtrumPumpState.PRIMING              -> rh.gs(R.string.pump_state_priming)
+        MedtrumPumpState.PRIMED               -> rh.gs(R.string.pump_state_primed)
+        MedtrumPumpState.EJECTING             -> rh.gs(R.string.pump_state_ejecting)
+        MedtrumPumpState.EJECTED              -> rh.gs(R.string.pump_state_ejected)
+        MedtrumPumpState.ACTIVE,
+        MedtrumPumpState.ACTIVE_ALT           -> rh.gs(R.string.pump_state_active)
+        MedtrumPumpState.LOW_BG_SUSPENDED,
+        MedtrumPumpState.LOW_BG_SUSPENDED2    -> rh.gs(R.string.pump_state_low_glucose_suspended)
+        MedtrumPumpState.AUTO_SUSPENDED       -> rh.gs(R.string.pump_state_auto_suspended)
+        MedtrumPumpState.HOURLY_MAX_SUSPENDED -> rh.gs(R.string.pump_state_hourly_limit_suspended)
+        MedtrumPumpState.DAILY_MAX_SUSPENDED  -> rh.gs(R.string.pump_state_daily_limit_suspended)
+        MedtrumPumpState.SUSPENDED            -> rh.gs(R.string.pump_state_suspended)
+        MedtrumPumpState.PAUSED               -> rh.gs(R.string.pump_state_paused)
+        MedtrumPumpState.OCCLUSION            -> rh.gs(R.string.pump_state_occlusion)
+        MedtrumPumpState.EXPIRED              -> rh.gs(R.string.pump_state_expired)
+        MedtrumPumpState.RESERVOIR_EMPTY      -> rh.gs(R.string.pump_state_reservoir_empty)
+        MedtrumPumpState.PATCH_FAULT,
+        MedtrumPumpState.PATCH_FAULT2         -> rh.gs(R.string.pump_state_patch_fault)
+        MedtrumPumpState.BASE_FAULT           -> rh.gs(R.string.pump_state_base_fault)
+        MedtrumPumpState.BATTERY_OUT          -> rh.gs(R.string.pump_state_battery_empty)
+        MedtrumPumpState.NO_CALIBRATION       -> rh.gs(R.string.pump_state_calibration_required)
+        MedtrumPumpState.STOPPED              -> rh.gs(R.string.pump_state_stopped)
+    }
+
+    private fun basalTypeText(type: BasalType): String = when (type) {
+        BasalType.NONE                               -> rh.gs(R.string.basal_type_none)
+        BasalType.STANDARD                           -> rh.gs(R.string.basal_type_standard)
+        BasalType.EXERCISE                           -> rh.gs(R.string.basal_type_exercise)
+        BasalType.HOLIDAY                            -> rh.gs(R.string.basal_type_holiday)
+        BasalType.PROGRAM_A                          -> rh.gs(R.string.basal_type_program_a)
+        BasalType.PROGRAM_B                          -> rh.gs(R.string.basal_type_program_b)
+        BasalType.ABSOLUTE_TEMP                      -> rh.gs(R.string.basal_type_temp_absolute)
+        BasalType.RELATIVE_TEMP                      -> rh.gs(R.string.basal_type_temp_relative)
+        BasalType.PROGRAM_C                          -> rh.gs(R.string.basal_type_program_c)
+        BasalType.PROGRAM_D                          -> rh.gs(R.string.basal_type_program_d)
+        BasalType.SICK                               -> rh.gs(R.string.basal_type_sick)
+        BasalType.AUTO                               -> rh.gs(R.string.basal_type_auto)
+        BasalType.NEW                                -> rh.gs(R.string.basal_type_new)
+        BasalType.SUSPEND_LOW_GLUCOSE,
+        BasalType.SUSPEND_PREDICT_LOW_GLUCOSE        -> rh.gs(R.string.basal_type_low_glucose_suspended)
+        BasalType.SUSPEND_AUTO                       -> rh.gs(R.string.basal_type_auto_suspended)
+        BasalType.SUSPEND_MORE_THAN_MAX_PER_HOUR     -> rh.gs(R.string.basal_type_hourly_limit_suspended)
+        BasalType.SUSPEND_MORE_THAN_MAX_PER_DAY      -> rh.gs(R.string.basal_type_daily_limit_suspended)
+        BasalType.SUSPEND_MANUAL                     -> rh.gs(R.string.basal_type_manually_suspended)
+        BasalType.SUSPEND_KEY_LOST                   -> rh.gs(R.string.basal_type_key_lost_suspended)
+        BasalType.STOP_OCCLUSION                     -> rh.gs(R.string.basal_type_occlusion_stopped)
+        BasalType.STOP_EXPIRED                       -> rh.gs(R.string.basal_type_expired_stopped)
+        BasalType.STOP_EMPTY                         -> rh.gs(R.string.basal_type_empty_stopped)
+        BasalType.STOP_PATCH_FAULT,
+        BasalType.STOP_PATCH_FAULT2                  -> rh.gs(R.string.basal_type_patch_fault_stopped)
+        BasalType.STOP_BASE_FAULT                    -> rh.gs(R.string.basal_type_base_fault_stopped)
+        BasalType.STOP_DISCARD                       -> rh.gs(R.string.basal_type_discarded)
+        BasalType.STOP_BATTERY_EMPTY                 -> rh.gs(R.string.basal_type_battery_empty_stopped)
+        BasalType.STOP                               -> rh.gs(R.string.basal_type_stopped)
+        BasalType.PAUSE_INTERRUPT                    -> rh.gs(R.string.basal_type_interrupted)
+        BasalType.PRIME                              -> rh.gs(R.string.basal_type_priming)
+        BasalType.AUTO_MODE_START                    -> rh.gs(R.string.basal_type_auto_started)
+        BasalType.AUTO_MODE_EXIT                     -> rh.gs(R.string.basal_type_auto_exited)
+        BasalType.AUTO_MODE_TARGET_100,
+        BasalType.AUTO_MODE_TARGET_110,
+        BasalType.AUTO_MODE_TARGET_120               -> rh.gs(R.string.basal_type_auto_target)
+        BasalType.AUTO_MODE_BREAKFAST                -> rh.gs(R.string.basal_type_auto_breakfast)
+        BasalType.AUTO_MODE_LUNCH                    -> rh.gs(R.string.basal_type_auto_lunch)
+        BasalType.AUTO_MODE_DINNER                   -> rh.gs(R.string.basal_type_auto_dinner)
+        BasalType.AUTO_MODE_SNACK                    -> rh.gs(R.string.basal_type_auto_snack)
+        BasalType.AUTO_MODE_EXERCISE_START,
+        BasalType.AUTO_MODE_EXERCISE_EXIT            -> rh.gs(R.string.basal_type_auto_exercise)
     }
 
     private fun updateGUI() {

@@ -24,7 +24,7 @@ open class MedtronicTestBase : TestBaseWithProfile() {
 
     @BeforeEach
     fun mock() {
-        rileyLinkUtil = RileyLinkUtil(aapsLogger, context)
+        rileyLinkUtil = RileyLinkUtil(aapsLogger, context, rh, preferences)
     }
 
     fun initializeCommonMocks() {

@@ -13,6 +13,7 @@ import app.aaps.pump.common.sync.PumpDbEntryTBR
 import app.aaps.pump.medtronic.defs.BasalProfileStatus
 import app.aaps.pump.medtronic.defs.BatteryType
 import app.aaps.pump.medtronic.defs.MedtronicDeviceType
+import app.aaps.pump.medtronic.data.dto.BatteryStatusDTO
 import app.aaps.pump.medtronic.keys.MedtronicLongNonKey
 import app.aaps.pump.medtronic.keys.MedtronicStringPreferenceKey
 import java.util.Calendar
@@ -42,7 +43,7 @@ class MedtronicPumpStatus @Inject constructor(
     var pumpDeviceState = PumpDeviceState.NeverContacted
         set(pumpDeviceState) {
             field = pumpDeviceState
-            rileyLinkUtil.rileyLinkHistory.add(RLHistoryItem(pumpDeviceState, RileyLinkTargetDevice.MedtronicPump))
+            rileyLinkUtil.addHistory(RLHistoryItem(pumpDeviceState, RileyLinkTargetDevice.MedtronicPump))
             rxBus.send(EventRileyLinkDeviceStatusChange(pumpDeviceState))
         }
 
@@ -51,11 +52,19 @@ class MedtronicPumpStatus @Inject constructor(
     var medtronicDeviceTypeMap: MutableMap<String, MedtronicDeviceType> = mutableMapOf()
     var basalProfileStatus = BasalProfileStatus.NotInitialized
     var batteryType = BatteryType.None
+    var basalsByHalfHour: DoubleArray? = null
+    var reservoirStatusInitialized = false
+    var batteryStatusInitialized = false
+    var batteryStatusType: BatteryStatusDTO.BatteryStatusType? = null
 
     fun initSettings() {
         activeProfileName = "STD"
-        reservoirRemainingUnits = 75.0
-        batteryRemaining = 75
+        reservoirRemainingUnits = 0.0
+        batteryRemaining = null
+        batteryVoltage = null
+        reservoirStatusInitialized = false
+        batteryStatusInitialized = false
+        batteryStatusType = null
         if (medtronicPumpMap.isEmpty()) createMedtronicPumpMap()
         if (medtronicDeviceTypeMap.isEmpty()) createMedtronicDeviceTypeMap()
         lastConnection = preferences.get(MedtronicLongNonKey.LastGoodPumpCommunicationTime)
@@ -92,10 +101,14 @@ class MedtronicPumpStatus @Inject constructor(
 
     val basalProfileForHour: Double
         get() {
+            if (basalsByHalfHour != null) {
+                val c = GregorianCalendar()
+                val interval = c[Calendar.HOUR_OF_DAY] * 2 + if (c[Calendar.MINUTE] >= 30) 1 else 0
+                return basalsByHalfHour!![interval]
+            }
             if (basalsByHour != null) {
                 val c = GregorianCalendar()
-                val hour = c[Calendar.HOUR_OF_DAY]
-                return basalsByHour!![hour]
+                return basalsByHour!![c[Calendar.HOUR_OF_DAY]]
             }
             return 0.0
         }

@@ -26,4 +26,33 @@
     <string name="objectives_shortname">目标</string>
     <string name="description_objectives">学习计划</string>
     <string name="doyouwantresetstart">你想要重置已启动的目标? 你会失去已有的进度。</string>
+
+    <!-- Chinese translations synchronized from official Crowdin dev resources. -->
+    <string name="a11y_bg_quality_doubles">重复录入</string>
+    <string name="a11y_bg_quality_flat">数据无波动，判定为异常数据</string>
+    <string name="a11y_bg_quality_recalculated">重新计算</string>
+    <string name="application_expired">应用版本已过期。</string>
+    <string name="bg_too_close">血糖过于接近:\n%1$s\n%2$s</string>
+    <string name="completed_well_done">完成了，做的好！</string>
+    <string name="disk_full">至少 剩余%1$d MB 内部存储！闭环已禁用！</string>
+    <string name="dst_in_24h_warning">在24小时或更少时间内变更\"夏令时\"</string>
+    <string name="dst_loop_disabled_warning">夏令时变更在三小时内-已禁用闭环</string>
+    <string name="limitingextendedbolus">由于 %2$s, 将扩展大剂量限制为 %1$.1f U</string>
+    <string name="objectives_button_unfinish">重置完成状态</string>
+    <string name="objectives_button_unstart">重置开始状态</string>
+    <string name="recalculated_data_used">使用重新计算后的数据</string>
+    <string name="running_invalid_version">我们检测到您运行的版本无效。 已禁用闭环！</string>
+    <string name="synchaswritepermission">同步服务具有写入权限</string>
+    <string name="version_expire">版本 %1$s 在 %2$s 过期，将变成 低血糖维持 LGS 模式</string>
+    <string name="versionavailable">版本 %1$s 可用</string>
+    <string name="bg_quality">血糖数据质量</string>
+    <string name="dst_loop_disabled_error">夏令时切换发生在 3 小时以内，闭环暂时停用；切换满 3 小时后会自动恢复。</string>
+    <string name="dst_plugin_name">夏令时</string>
+    <string name="objectives_next_button">下一步</string>
+    <string name="objectives_previous_button">上一步</string>
+    <string name="phone_checker">手机检查</string>
+    <string name="safety">安全限制</string>
+    <string name="signature_verifier">签名验证</string>
+    <string name="storage">存储空间限制</string>
+    <string name="version_checker">版本检查</string>
 </resources>

@@ -1,4 +1,3 @@
-import org.gradle.kotlin.dsl.debugImplementation
 import java.text.SimpleDateFormat
 import java.util.Date
 
@@ -20,12 +19,13 @@ repositories {
 
 fun generateGitBuild(): String {
     try {
-        val processBuilder = ProcessBuilder("git", "describe", "--always")
+        val processBuilder = ProcessBuilder("git", "describe", "--always").directory(rootProject.projectDir)
         val output = File.createTempFile("git-build", "")
         processBuilder.redirectOutput(output)
         val process = processBuilder.start()
         process.waitFor()
-        return output.readText().trim()
+        val value = output.readText().trim()
+        return if (process.exitValue() == 0 && value.isNotBlank()) value else "NoGitSystemAvailable"
     } catch (_: Exception) {
         return "NoGitSystemAvailable"
     }
@@ -33,12 +33,13 @@ fun generateGitBuild(): String {
 
 fun generateGitRemote(): String {
     try {
-        val processBuilder = ProcessBuilder("git", "remote", "get-url", "origin")
+        val processBuilder = ProcessBuilder("git", "remote", "get-url", "origin").directory(rootProject.projectDir)
         val output = File.createTempFile("git-remote", "")
         processBuilder.redirectOutput(output)
         val process = processBuilder.start()
         process.waitFor()
-        return output.readText().trim()
+        val value = output.readText().trim()
+        return if (process.exitValue() == 0 && value.isNotBlank()) value else "NoGitSystemAvailable"
     } catch (_: Exception) {
         return "NoGitSystemAvailable"
     }
@@ -68,11 +69,12 @@ fun gitAvailable(): Boolean {
 
 fun allCommitted(): Boolean {
     try {
-        val processBuilder = ProcessBuilder("git", "status", "-s")
+        val processBuilder = ProcessBuilder("git", "status", "-s").directory(rootProject.projectDir)
         val output = File.createTempFile("git-comited", "")
         processBuilder.redirectOutput(output)
         val process = processBuilder.start()
         process.waitFor()
+        if (process.exitValue() != 0) return false
         return output.readText().replace(Regex("""(?m)^\s*(M|A|D|\?\?)\s*.*?\.idea\/codeStyles\/.*?\s*$"""), "")
             // ignore all files added to project dir but not staged/known to GIT
             .replace(Regex("""(?m)^\s*(\?\?)\s*.*?\s*$"""), "").trim().isEmpty()
@@ -105,7 +107,7 @@ android {
             isDefault = true
             applicationId = "info.nightscout.androidaps"
             dimension = "standard"
-            resValue("string", "app_name", "AAPS")
+            resValue("string", "app_name", "GoldenAAPS")
             versionName = Versions.appVersion
             manifestPlaceholders["appIcon"] = "@mipmap/ic_launcher"
             manifestPlaceholders["appIconRound"] = "@mipmap/ic_launcher_round"
@@ -133,6 +135,26 @@ android {
             versionName = Versions.appVersion + "-aapsclient"
             manifestPlaceholders["appIcon"] = "@mipmap/ic_blueowl"
             manifestPlaceholders["appIconRound"] = "@mipmap/ic_blueowl"
+        }
+    }
+
+    val releaseStoreFile = System.getenv("RELEASE_STORE_FILE")?.takeIf { it.isNotBlank() }
+    val releaseStorePassword = System.getenv("RELEASE_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+    val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+    val releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+    if (releaseStoreFile != null && releaseStorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = File(releaseStoreFile)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+        buildTypes {
+            getByName("release") {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -203,9 +225,6 @@ dependencies {
     androidTestImplementation(libs.androidx.test.rules)
     androidTestImplementation(libs.org.skyscreamer.jsonassert)
 
-    debugImplementation(libs.com.squareup.leakcanary.android)
-
-
     kspAndroidTest(libs.com.google.dagger.android.processor)
 
     /* Dagger2 - We are going to use dagger.android which includes
@@ -228,7 +247,3 @@ println("-------------------")
 if (!gitAvailable()) {
     throw GradleException("GIT system is not available. On Windows try to run Android Studio as an Administrator. Check if GIT is installed and Studio have permissions to use it")
 }
-if (isMaster() && !allCommitted()) {
-    throw GradleException("There are uncommitted changes. Clone sources again as described in wiki and do not allow gradle update")
-}
-

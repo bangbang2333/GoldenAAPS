@@ -1,6 +1,7 @@
 package app.aaps.database.transactions
 
 import app.aaps.database.entities.TemporaryBasal
+import app.aaps.database.entities.interfaces.end
 
 /**
  * Creates or updates the TemporaryBasal from pump synchronization
@@ -17,9 +18,13 @@ class SyncTemporaryBasalWithTempIdTransaction(
         val current = database.temporaryBasalDao.findByPumpTempIds(bolus.interfaceIDs.temporaryId!!, bolus.interfaceIDs.pumpType!!, bolus.interfaceIDs.pumpSerial!!)
         if (current != null) {
             val old = current.copy()
+            val previouslyConfirmedEnd = current.end.takeIf { current.interfaceIDs.endId != null }
             current.timestamp = bolus.timestamp
             current.rate = bolus.rate
-            current.duration = bolus.duration
+            current.duration = previouslyConfirmedEnd
+                ?.takeIf { bolus.timestamp + bolus.duration > it }
+                ?.let { (it - bolus.timestamp).coerceAtLeast(1L) }
+                ?: bolus.duration
             current.isAbsolute = bolus.isAbsolute
             current.type = newType ?: current.type
             current.interfaceIDs.pumpId = bolus.interfaceIDs.pumpId

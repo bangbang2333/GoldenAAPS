@@ -164,7 +164,7 @@
                             android:gravity="start"
                             android:paddingStart="5dp"
                             android:paddingEnd="5dp"
-                            android:text="@{viewmodel.medtrumPump.pumpStateFlow.toString()}"
+                            android:text="@{viewmodel.pumpStateText}"
                             android:textSize="14sp" />
                     </LinearLayout>
 
@@ -203,7 +203,7 @@
                             android:gravity="start"
                             android:paddingStart="5dp"
                             android:paddingEnd="5dp"
-                            android:text="@{viewmodel.medtrumPump.lastBasalTypeFlow.toString()}"
+                            android:text="@{viewmodel.basalTypeText}"
                             android:textSize="14sp" />
                     </LinearLayout>
 

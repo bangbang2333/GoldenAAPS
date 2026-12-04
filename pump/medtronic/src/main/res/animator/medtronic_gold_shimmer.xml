@@ -1,0 +1,34 @@
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:ordering="together">
+
+    <objectAnimator
+        android:duration="2800"
+        android:interpolator="@android:interpolator/linear"
+        android:propertyName="trimPathOffset"
+        android:repeatCount="-1"
+        android:valueFrom="-0.18"
+        android:valueTo="1.18"
+        android:valueType="floatType" />
+
+    <objectAnimator
+        android:duration="2800"
+        android:interpolator="@android:interpolator/linear"
+        android:propertyName="strokeAlpha"
+        android:repeatCount="-1">
+        <propertyValuesHolder android:propertyName="strokeAlpha">
+            <keyframe
+                android:fraction="0"
+                android:value="0" />
+            <keyframe
+                android:fraction="0.16"
+                android:value="0.96" />
+            <keyframe
+                android:fraction="0.72"
+                android:value="0.7" />
+            <keyframe
+                android:fraction="1"
+                android:value="0" />
+        </propertyValuesHolder>
+    </objectAnimator>
+
+</set>

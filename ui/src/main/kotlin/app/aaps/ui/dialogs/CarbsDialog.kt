@@ -1,6 +1,7 @@
 package app.aaps.ui.dialogs
 
 import android.content.Context
+import app.aaps.core.objects.extensions.reportBolusFailure
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -386,7 +387,7 @@ class CarbsDialog : DialogFragmentWithDate() {
                             override fun run() {
                                 automation.removeAutomationEventEatReminder()
                                 if (!result.success) {
-                                    uiInteraction.runAlarm(result.comment, rh.gs(app.aaps.core.ui.R.string.treatmentdeliveryerror), app.aaps.core.ui.R.raw.boluserror)
+                                    uiInteraction.reportBolusFailure(result, rh, ctx)
                                 } else if (preferences.get(BooleanKey.OverviewUseBolusReminder) && remindBolus)
                                     automation.scheduleAutomationEventBolusReminder()
                             }

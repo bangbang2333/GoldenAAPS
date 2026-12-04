@@ -9,9 +9,13 @@ import android.bluetooth.le.ScanSettings
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Message
+import android.os.SystemClock
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
+import app.aaps.core.interfaces.rx.bus.RxBus
+import app.aaps.core.interfaces.rx.events.EventRefreshOverview
 import app.aaps.core.utils.pump.ByteUtil
+import app.aaps.pump.common.events.EventRileyLinkBatteryLevelChanged
 import app.aaps.pump.common.hw.rileylink.ble.RileyLinkBLE
 import app.aaps.pump.common.hw.rileylink.ble.data.GattAttributes
 import app.aaps.pump.common.hw.rileylink.ble.operations.BLECommOperationResult
@@ -23,21 +27,58 @@ import javax.inject.Singleton
 @Singleton
 class OrangeLinkImpl @Inject constructor(
     var aapsLogger: AAPSLogger,
-    var rileyLinkServiceData: RileyLinkServiceData
+    var rileyLinkServiceData: RileyLinkServiceData,
+    private val rxBus: RxBus,
+    private val batteryCycle: OrangeLinkBatteryCycle
 ) {
 
     lateinit var rileyLinkBLE: RileyLinkBLE
+    private var lastLoggedFirmware: String? = null
+    private var lastLoggedHardware: String? = null
+    private var lastHeartbeatDebugAt = 0L
+    @Volatile private var directReconnectScanActive = false
 
-    fun onCharacteristicChanged(characteristic: BluetoothGattCharacteristic, data: ByteArray) {
+    fun onCharacteristicChanged(deviceAddress: String, characteristic: BluetoothGattCharacteristic, data: ByteArray) {
         if (characteristic.uuid.toString() == GattAttributes.CHARA_NOTIFICATION_ORANGE) {
+            if (data.size < ORANGE_STATUS_MINIMUM_SIZE) {
+                aapsLogger.warn(LTag.PUMPBTCOMM, "OrangeLink status notification is too short: ${data.size}")
+                return
+            }
             val first = 0xff and data[0].toInt()
-            aapsLogger.info(LTag.PUMPBTCOMM, "OrangeLinkImpl: onCharacteristicChanged ${ByteUtil.shortHexString(data)}=====$first")
             val fv = data[3].toString() + "." + data[4]
             val hv = data[5].toString() + "." + data[6]
             rileyLinkServiceData.versionOrangeFirmware = fv
             rileyLinkServiceData.versionOrangeHardware = hv
 
-            aapsLogger.info(LTag.PUMPBTCOMM, "OrangeLink: Firmware: ${fv}, Hardware: $hv")
+            reportedBatteryPercent(data)?.let { reportedBatteryLevel ->
+                val cycleStarted = batteryCycle.record(deviceAddress, reportedBatteryLevel)
+                if (rileyLinkServiceData.batteryLevel != reportedBatteryLevel) {
+                    val previousBatteryLevel = rileyLinkServiceData.batteryLevel
+                    rileyLinkServiceData.batteryLevel = reportedBatteryLevel
+                    aapsLogger.info(
+                        LTag.PUMPBTCOMM,
+                        "OrangeLink battery updated from status notification: $previousBatteryLevel -> $reportedBatteryLevel"
+                    )
+                    rxBus.send(EventRileyLinkBatteryLevelChanged(reportedBatteryLevel))
+                    rxBus.send(EventRefreshOverview("OrangeLink battery level updated", false))
+                } else if (cycleStarted) {
+                    rxBus.send(EventRileyLinkBatteryLevelChanged(reportedBatteryLevel))
+                }
+            }
+
+            val versionChanged = fv != lastLoggedFirmware || hv != lastLoggedHardware
+            val now = SystemClock.elapsedRealtime()
+            if (shouldLogHeartbeat(versionChanged, now - lastHeartbeatDebugAt)) {
+                aapsLogger.debug(LTag.PUMPBTCOMM) {
+                    "OrangeLinkImpl: onCharacteristicChanged ${ByteUtil.shortHexString(data)}=====$first"
+                }
+                lastHeartbeatDebugAt = now
+            }
+            if (versionChanged) {
+                aapsLogger.info(LTag.PUMPBTCOMM, "OrangeLink: Firmware: $fv, Hardware: $hv")
+                lastLoggedFirmware = fv
+                lastLoggedHardware = hv
+            }
         }
     }
 
@@ -45,6 +86,9 @@ class OrangeLinkImpl @Inject constructor(
         rileyLinkServiceData.isOrange = false
         rileyLinkServiceData.versionOrangeFirmware = null
         rileyLinkServiceData.versionOrangeHardware = null
+        lastLoggedFirmware = null
+        lastLoggedHardware = null
+        lastHeartbeatDebugAt = 0L
     }
 
     /**
@@ -85,20 +129,32 @@ class OrangeLinkImpl @Inject constructor(
         return scanSettingBuilder.build()
     }
 
-    fun startScan() {
+    fun startScan() = startScan(TIME_OUT, directReconnect = false)
+
+    fun startDirectReconnectScan() = startScan(DIRECT_RECONNECT_TIME_OUT, directReconnect = true)
+
+    private fun startScan(timeoutMs: Int, directReconnect: Boolean) {
         try {
             stopScan()
-            aapsLogger.debug(LTag.PUMPBTCOMM, "startScan")
-            handler.sendEmptyMessageDelayed(TIME_OUT_WHAT, TIME_OUT.toLong())
-            val bluetoothLeScanner = rileyLinkBLE.bluetoothAdapter?.bluetoothLeScanner
+            directReconnectScanActive = directReconnect
+            aapsLogger.debug(LTag.PUMPBTCOMM, "startScan [directReconnect=$directReconnect, timeoutMs=$timeoutMs]")
+            handler.sendEmptyMessageDelayed(TIME_OUT_WHAT, timeoutMs.toLong())
+            val bluetoothLeScanner = rileyLinkBLE.bluetoothAdapter?.bluetoothLeScanner ?: run {
+                val notifyFallback = directReconnectScanActive
+                stopScan()
+                if (notifyFallback) rileyLinkBLE.onOrangeLinkDirectReconnectScanFailed("scanner_unavailable")
+                return
+            }
             // if (bluetoothLeScanner == null) {
             //     bluetoothAdapter.startLeScan(mLeScanCallback)
             //     return
             // }
-            bluetoothLeScanner?.startScan(buildScanFilters(), buildScanSettings(), scanCallback)
+            bluetoothLeScanner.startScan(buildScanFilters(), buildScanSettings(), scanCallback)
         } catch (e: Exception) {
-            e.printStackTrace()
+            val notifyFallback = directReconnectScanActive
+            stopScan()
             aapsLogger.error(LTag.PUMPBTCOMM, "Start scan: ${e.message}", e)
+            if (notifyFallback) rileyLinkBLE.onOrangeLinkDirectReconnectScanFailed("scan_exception")
         }
     }
 
@@ -108,9 +164,18 @@ class OrangeLinkImpl @Inject constructor(
             //val name = result.device.name
             val address = result.device.address
             if (rileyLinkServiceData.rileyLinkAddress.equals(address)) {
+                val directReconnect = directReconnectScanActive
                 stopScan()
-                rileyLinkBLE.rileyLinkDevice = result.device
-                rileyLinkBLE.connectGattInternal()
+                if (directReconnect) {
+                    rileyLinkBLE.onOrangeLinkDirectReconnectScanResult(result.device)
+                } else {
+                    rileyLinkBLE.rileyLinkDevice = result.device
+                    val directConnection = RileyLinkBLE.shouldUseDirectGattConnection(
+                        targetDevice = rileyLinkServiceData.targetDevice,
+                        scanConfirmed = true
+                    )
+                    rileyLinkBLE.connectGattInternal(autoConnect = !directConnection)
+                }
             }
         }
 
@@ -120,7 +185,9 @@ class OrangeLinkImpl @Inject constructor(
 
         override fun onScanFailed(errorCode: Int) {
             super.onScanFailed(errorCode)
+            val notifyFallback = directReconnectScanActive
             stopScan()
+            if (notifyFallback) rileyLinkBLE.onOrangeLinkDirectReconnectScanFailed("scan_error_$errorCode")
         }
     }
 
@@ -128,13 +195,18 @@ class OrangeLinkImpl @Inject constructor(
         override fun handleMessage(msg: Message) {
             super.handleMessage(msg)
             when (msg.what) {
-                TIME_OUT_WHAT -> stopScan()
+                TIME_OUT_WHAT -> {
+                    val notifyFallback = directReconnectScanActive
+                    stopScan()
+                    if (notifyFallback) rileyLinkBLE.onOrangeLinkDirectReconnectScanFailed("scan_timeout")
+                }
             }
         }
     }
 
     fun stopScan() {
         handler.removeMessages(TIME_OUT_WHAT)
+        directReconnectScanActive = false
 
         try {
             if (isBluetoothAvailable())
@@ -151,6 +223,24 @@ class OrangeLinkImpl @Inject constructor(
     companion object {
 
         const val TIME_OUT = 90 * 1000
+        const val DIRECT_RECONNECT_TIME_OUT = 15 * 1000
         const val TIME_OUT_WHAT = 0x12
+
+        internal fun shouldLogHeartbeat(versionChanged: Boolean, elapsedSinceLastLogMs: Long): Boolean =
+            versionChanged || elapsedSinceLastLogMs >= HEARTBEAT_DEBUG_INTERVAL_MS
+
+        internal fun reportedBatteryPercent(data: ByteArray): Int? {
+            if (data.size <= ORANGE_STATUS_BATTERY_INDEX) return null
+            if ((data[0].toInt() and 0xff) != 0xdd ||
+                (data[1].toInt() and 0xff) != 0xfe ||
+                (data[2].toInt() and 0xff) != 0xaa
+            ) return null
+
+            return (data[ORANGE_STATUS_BATTERY_INDEX].toInt() and 0xff).takeIf { it in 0..100 }
+        }
+
+        private const val HEARTBEAT_DEBUG_INTERVAL_MS = 15 * 60 * 1000L
+        private const val ORANGE_STATUS_MINIMUM_SIZE = 7
+        private const val ORANGE_STATUS_BATTERY_INDEX = 9
     }
 }

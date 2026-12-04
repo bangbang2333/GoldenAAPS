@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="syai_tag_app">欧态动态 / 赛爱动态</string>
+    <string name="description_source_patched_syai_tag_app">接收欧态动态或赛爱动态应用发送的血糖数据。</string>
     <!-- Source -->
     <string name="description_source_ns_client">从 Nightscout 下载 血糖数据</string>
     <string name="dexcom_app_patched">BYODA德康补丁版(构建你自己的德康应用Build Your Own Dexcom App)</string>
@@ -17,4 +19,28 @@
     <!-- Patched Syai Tag App -->
     <!-- Patched SI App -->
     <!-- Patched Sino App -->
+
+    <!-- Reused verified Chinese translations from the previous local branch. -->
+    <string name="description_source_xdrip">从 xDrip+ 接收血糖值。</string>
+
+    <!-- Chinese translations synchronized from official Crowdin dev resources. -->
+    <string name="description_source_intelligo">从 Intelligo 应用接收值</string>
+    <string name="description_source_patched_si_app">从补丁 Sibionic SI 应用接收血糖数据。</string>
+    <string name="description_source_patched_sino_app">从补丁 Sino App 应用接收血糖数据。</string>
+    <string name="description_source_random_bg">生成随机血糖数据（仅限demo演示模式）</string>
+    <string name="glimp">Glimp</string>
+    <string name="intelligo">Intelligo</string>
+    <string name="mm640g">美敦力640g</string>
+    <string name="ns_client_bg">NSClient 血糖</string>
+    <string name="ns_client_bg_short">NS 血糖</string>
+    <string name="patched_si_app">SI App</string>
+    <string name="patched_sino_app">Sino App</string>
+    <string name="random_bg">随机血糖</string>
+    <string name="random_bg_short">血糖</string>
+    <string name="source_xdrip">xDrip+ 血糖</string>
+    <string name="bg_generation_interval_minutes">血糖生成间隔（分钟）</string>
+    <string name="bgsource_log_sensor_change_summary">收到血糖来源的本地传感器启动广播时，自动在护理入口中创建“动态血糖传感器植入”事件</string>
+    <string name="bgsource_log_sensor_change_title">接受传感器启动事件</string>
+    <string name="bgsource_settings">血糖来源设置</string>
+    <string name="direction">趋势方向</string>
 </resources>

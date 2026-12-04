@@ -31,6 +31,7 @@ import app.aaps.core.interfaces.rx.events.Event
 import app.aaps.core.interfaces.rx.events.EventAppInitialized
 import app.aaps.core.interfaces.rx.events.EventConfigBuilderChange
 import app.aaps.core.interfaces.rx.events.EventEffectiveProfileSwitchChanged
+import app.aaps.core.interfaces.rx.events.EventIobCalculationProgress
 import app.aaps.core.interfaces.rx.events.EventNewBG
 import app.aaps.core.interfaces.rx.events.EventNewHistoryData
 import app.aaps.core.interfaces.rx.events.EventPreferenceChange
@@ -421,6 +422,8 @@ class IobCobCalculatorPlugin @Inject constructor(
 
     @Synchronized
     private fun scheduleHistoryDataChange(event: EventNewHistoryData) {
+        // Give immediate feedback while history changes are still being batched.
+        rxBus.send(EventIobCalculationProgress(CalculationWorkflow.ProgressData.DRAW_BG, 0, event))
         // if there is nothing scheduled or asking reload deeper to the past
         if (scheduledEvent == null || event.oldDataTimestamp < (scheduledEvent?.oldDataTimestamp ?: 0L)) {
             // cancel waiting task to prevent sending multiple posts

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import javax.inject.Provider
 
@@ -220,13 +221,16 @@ class RFSpyResponseTest {
     @Test
     fun `getRadioResponse returns RadioResponse for radio packet`() {
         val command = mock<RileyLinkCommand>()
+        val rawResponse = byteArrayOf(0x00, 0x42, 0x01, 0xAA.toByte())
         whenever(mockRadioResponse.with(command)).thenReturn(mockRadioResponse)
 
-        rfSpyResponse.with(command, byteArrayOf(0x00, 0x42, 0x01, 0xAA.toByte()))
+        rfSpyResponse.with(command, rawResponse)
 
         val result = rfSpyResponse.getRadioResponse()
 
         assertNotNull(result)
+        verify(mockRadioResponse).with(command)
+        verify(mockRadioResponse).init(rawResponse)
     }
 
     @Test

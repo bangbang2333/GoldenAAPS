@@ -109,17 +109,11 @@ class OverviewPlugin @Inject constructor(
         disposable += rxBus
             .toObservable(EventNewNotification::class.java)
             .observeOn(aapsSchedulers.io)
-            .subscribe({ n ->
-                           if (notificationStore.add(n.notification))
-                               overviewBus.send(EventUpdateOverviewNotification("EventNewNotification"))
-                       }, fabricPrivacy::logException)
+            .subscribe(::processNewNotification, fabricPrivacy::logException)
         disposable += rxBus
             .toObservable(EventDismissNotification::class.java)
             .observeOn(aapsSchedulers.io)
-            .subscribe({ n ->
-                           if (notificationStore.remove(n.id))
-                               overviewBus.send(EventUpdateOverviewNotification("EventDismissNotification"))
-                       }, fabricPrivacy::logException)
+            .subscribe(::processDismissNotification, fabricPrivacy::logException)
         disposable += rxBus
             .toObservable(EventIobCalculationProgress::class.java)
             .observeOn(aapsSchedulers.io)
@@ -134,6 +128,26 @@ class OverviewPlugin @Inject constructor(
                            overviewData.pumpStatus = it.getStatus(context)
                        }, fabricPrivacy::logException)
 
+    }
+
+    internal fun processNewNotification(event: EventNewNotification) {
+        try {
+            if (notificationStore.add(event.notification))
+                overviewBus.send(EventUpdateOverviewNotification("EventNewNotification"))
+        } catch (exception: Exception) {
+            // A broken Android notification, icon, or alarm must not terminate the shared
+            // notification stream and silently drop every later safety alert.
+            fabricPrivacy.logException(exception)
+        }
+    }
+
+    internal fun processDismissNotification(event: EventDismissNotification) {
+        try {
+            if (notificationStore.remove(event.id))
+                overviewBus.send(EventUpdateOverviewNotification("EventDismissNotification"))
+        } catch (exception: Exception) {
+            fabricPrivacy.logException(exception)
+        }
     }
 
     override fun onStop() {
@@ -211,7 +225,7 @@ class OverviewPlugin @Inject constructor(
     @SuppressLint("SetTextI18n")
     override fun setVersionView(view: TextView) {
         if (config.APS || config.PUMPCONTROL) {
-            view.text = "${config.VERSION_NAME} (${config.HEAD.substring(0, 4)})"
+            view.text = overviewVersionLabel(config.VERSION_NAME, config.HEAD)
             if (config.COMMITTED) {
                 view.setTextColor(rh.gac(context, app.aaps.core.ui.R.attr.omniGrayColor))
                 view.alpha = 1.0f
@@ -338,3 +352,7 @@ class OverviewPlugin @Inject constructor(
         context.unregisterReceiver(dismissReceiver)
     }
 }
+
+/** Build metadata may be absent; displaying the version must still be safe. */
+internal fun overviewVersionLabel(version: String, head: String): String =
+    if (head.isBlank() || head == "NoGitSystemAvailable") version else "$version (${head.take(4)})"

@@ -225,6 +225,8 @@ class OverviewMenusImpl @Inject constructor(
 
         scaleButton.setOnClickListener { v: View ->
             val popup = PopupMenu(v.context, v)
+            popup.menu.add(Menu.NONE, 1, Menu.NONE, rh.gs(R.string.graph_long_scale_1h))
+            popup.menu.add(Menu.NONE, 3, Menu.NONE, rh.gs(R.string.graph_long_scale_3h))
             popup.menu.add(Menu.NONE, 6, Menu.NONE, rh.gs(R.string.graph_long_scale_6h))
             popup.menu.add(Menu.NONE, 12, Menu.NONE, rh.gs(R.string.graph_long_scale_12h))
             popup.menu.add(Menu.NONE, 18, Menu.NONE, rh.gs(R.string.graph_long_scale_18h))
@@ -320,6 +322,8 @@ class OverviewMenusImpl @Inject constructor(
     }
 
     override fun scaleString(rangeToDisplay: Int): String = when (rangeToDisplay) {
+        1    -> rh.gs(R.string.graph_scale_1h)
+        3    -> rh.gs(R.string.graph_scale_3h)
         6    -> rh.gs(R.string.graph_scale_6h)
         12   -> rh.gs(R.string.graph_scale_12h)
         18   -> rh.gs(R.string.graph_scale_18h)

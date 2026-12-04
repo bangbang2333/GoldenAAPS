@@ -133,4 +133,21 @@
     <string name="autotune_revert_local_profile_message">使用输入配置文件还原 %1$s 配置文件？</string>
     <string name="autotune_profile_invalid">配置文件无效</string>
     <!--    autoISF -->
+    <!-- 通用状态使用中文；算法名和专业参数保留默认英文。 -->
+    <string name="carbs_suggestion">碳水建议</string>
+    <string name="last_run_label">上次运行</string>
+    <string name="loop_constraints_processed_label">应用约束条件后</string>
+    <string name="loop_smb_execution_time_label">SMB 执行时间</string>
+    <string name="loop_smb_request_time_label">SMB 请求时间</string>
+    <string name="loop_smb_set_by_pump_label">泵设置的 SMB</string>
+    <string name="loop_tbr_execution_time_label">临时基础率执行时间</string>
+    <string name="loop_tbr_request_time_label">临时基础率请求时间</string>
+    <string name="loop_tbr_set_by_pump_label">泵设置的临时基础率</string>
+    <string name="no_aps_selected">未选择 APS 或未提供结果</string>
+    <string name="open_loop_new_suggestion">新的建议可用</string>
+    <string name="pump_disconnected">泵已断开</string>
+    <string name="pump_not_initialized">泵未初始化!</string>
+    <string name="request_label">请求</string>
+    <string name="not_available_full">不可用</string>
+    <string name="run_now">立即运行</string>
 </resources>

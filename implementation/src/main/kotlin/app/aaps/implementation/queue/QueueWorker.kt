@@ -11,6 +11,8 @@ import app.aaps.core.interfaces.androidPermissions.AndroidPermission
 import app.aaps.core.interfaces.configuration.Config
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.plugin.ActivePlugin
+import app.aaps.core.interfaces.pump.Pump
+import app.aaps.core.interfaces.pump.PumpQueueStatusProvider
 import app.aaps.core.interfaces.pump.VirtualPump
 import app.aaps.core.interfaces.queue.CommandQueue
 import app.aaps.core.interfaces.resources.ResourceHelper
@@ -124,7 +126,7 @@ class QueueWorker internal constructor(
                 }
                 if (pump.isBusy()) {
                     aapsLogger.debug(LTag.PUMPQUEUE, "busy")
-                    rxBus.send(EventPumpStatusChanged(EventPumpStatusChanged.Status.CONNECTING, secondsElapsed.toInt()))
+                    rxBus.send(busyStatusEvent(pump, secondsElapsed.toInt()))
                     SystemClock.sleep(1000)
                     continue
                 }
@@ -173,5 +175,11 @@ class QueueWorker internal constructor(
             if (wakeLock?.isHeld == true) wakeLock.release()
             aapsLogger.debug(LTag.PUMPQUEUE, "work end")
         }
+    }
+
+    companion object {
+        internal fun busyStatusEvent(pump: Pump, secondsElapsed: Int): EventPumpStatusChanged =
+            (pump as? PumpQueueStatusProvider)?.queueBusyStatus()?.let(::EventPumpStatusChanged)
+                ?: EventPumpStatusChanged(EventPumpStatusChanged.Status.CONNECTING, secondsElapsed)
     }
 }

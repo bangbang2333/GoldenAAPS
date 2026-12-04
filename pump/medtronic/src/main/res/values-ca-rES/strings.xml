@@ -82,6 +82,6 @@
     <string name="pump_time_updated">Actualitzada hora de la bomba</string>
     <string name="set_neutral_temps_title">Establir basals temporals neutres</string>
     <string name="set_neutral_temps_summary">Si està activat, cancel·larà la basal temporal abans del final de cada hora. Aquest mètode pot ajudar a evitar que algunes bombes pitin/vibrin cada hora.</string>
-    <string name="mdt_tbr_remaining">%1$.1f U/h (queden %2$d min)</string>
+    <string name="mdt_tbr_remaining">%1$.2f U/h (queden %2$d min)</string>
     <string name="medtronic_history_type">Tipus:</string>
 </resources>

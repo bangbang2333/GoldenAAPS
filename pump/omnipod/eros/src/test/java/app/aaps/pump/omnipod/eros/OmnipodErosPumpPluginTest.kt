@@ -58,7 +58,6 @@ class OmnipodErosPumpPluginTest : TestBaseWithProfile() {
         )
         val pumpState = PumpSync.PumpState(null, null, null, null, "")
         whenever(pumpSync.expectedPumpState()).thenReturn(pumpState)
-        whenever(rileyLinkUtil.rileyLinkHistory).thenReturn(ArrayList())
         val profile: Profile = mock()
 
         // always return a PumpEnactResult containing same rate and duration as input

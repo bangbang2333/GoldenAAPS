@@ -21,6 +21,7 @@ dependencies {
     testImplementation(project(":shared:tests"))
 
     api(libs.net.danlew.android.joda)
+    implementation(libs.com.google.code.gson)
 
     ksp(libs.com.google.dagger.compiler)
     ksp(libs.com.google.dagger.android.processor)

@@ -19,6 +19,8 @@ class PumpMessage : RLMessage {
     private var invalidCommandType: Byte? = null
     var messageBody: MessageBody? = MessageBody()
     var error: String? = null
+    private var receivedLength = 0
+    private var receivedCommandByte: Byte? = null
 
     constructor(aapsLogger: AAPSLogger, error: String?) {
         this.error = error
@@ -48,6 +50,7 @@ class PumpMessage : RLMessage {
         if (rxData == null) {
             return
         }
+        receivedLength = rxData.size
         if (rxData.isNotEmpty()) {
             packetType = PacketType.getByValue(rxData[0].toShort())
         }
@@ -55,8 +58,10 @@ class PumpMessage : RLMessage {
             address = ByteUtil.substring(rxData, 1, 3)
         }
         if (rxData.size > 4) {
+            receivedCommandByte = rxData[4]
             commandType = MedtronicCommandType.getByCode(rxData[4])
             if (commandType == MedtronicCommandType.InvalidCommand) {
+                invalidCommandType = rxData[4]
                 aapsLogger.error(LTag.PUMPCOMM, "PumpMessage - Unknown commandType " + rxData[4])
             }
         }
@@ -136,6 +141,17 @@ class PumpMessage : RLMessage {
         if (packetType == null) return false
         if (address == null) return false
         return if (commandType == null) false else messageBody != null
+    }
+
+    /** Safe parser diagnostics: never includes the configured or received pump address. */
+    fun diagnosticSummary(expectedAddress: ByteArray?): String {
+        val addressMatches = expectedAddress != null && address != null && expectedAddress.contentEquals(address)
+        val commandByte = receivedCommandByte?.let { "0x%02X".format(ByteUtil.asUINT8(it)) } ?: "missing"
+        val commandRecognized = commandType != null && commandType != MedtronicCommandType.InvalidCommand
+        return "receivedLength=$receivedLength packetType=${packetType?.name ?: "unrecognized"} " +
+            "addressPresent=${address != null} addressMatches=$addressMatches commandByte=$commandByte " +
+            "commandType=${commandType?.name ?: "missing"} commandRecognized=$commandRecognized " +
+            "bodyPresent=${messageBody != null} bodyLength=${messageBody?.txData?.size ?: -1}"
     }
 
     val responseContent: String

@@ -98,4 +98,9 @@
     <string name="orange_use_scanning_level_summary">Scan before connecting to OrangeLink, it should improve connections (can also be used with other RileyLink clones, if needed)</string>
     <string name="rileylink_configuration">RileyLink Configuration</string>
 
+    <!-- RileyLink history -->
+    <string name="rileylink_history_state">State: %1$s</string>
+    <string name="rileylink_history_state_with_error">State: %1$s, Error: %2$s</string>
+    <string name="rileylink_history_unknown_description">Unknown description</string>
+
 </resources>

@@ -4,6 +4,8 @@ import app.aaps.core.interfaces.ui.UiInteraction
 import app.aaps.pump.medtronic.MedtronicTestBase
 import app.aaps.pump.medtronic.defs.MedtronicDeviceType
 import app.aaps.pump.medtronic.driver.MedtronicPumpStatus
+import app.aaps.pump.medtronic.data.dto.BolusDTO
+import app.aaps.pump.medtronic.defs.PumpBolusType
 import app.aaps.pump.medtronic.util.MedtronicUtil
 import com.google.common.truth.Truth.assertThat
 import org.junit.jupiter.api.BeforeEach
@@ -51,5 +53,21 @@ class PumpHistoryEntryUTest : MedtronicTestBase() {
 
         assertThat(bgRecord.getDecodedDataEntry("GlucoseMgdl")).isEqualTo(expectedGlucoseMgdl)
         assertThat(bgRecord.getDecodedDataEntry("MeterSerial")).isEqualTo(expectedMeterSerial)
+    }
+
+    @Test
+    fun `hasBolusChanged only reports a different delivered amount`() {
+        val original = bolusEntry(1.0)
+
+        assertThat(original.hasBolusChanged(bolusEntry(1.0))).isFalse()
+        assertThat(original.hasBolusChanged(bolusEntry(0.5))).isTrue()
+    }
+
+    private fun bolusEntry(deliveredAmount: Double): PumpHistoryEntry = PumpHistoryEntry().also { entry ->
+        entry.setEntryType(MedtronicDeviceType.Medtronic_723_Revel, PumpHistoryEntryType.Bolus)
+        entry.addDecodedData(
+            "Object",
+            BolusDTO(20260101000000L, 1.0, deliveredAmount).also { it.bolusType = PumpBolusType.Normal }
+        )
     }
 }

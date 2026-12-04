@@ -43,7 +43,7 @@ class InitializePumpManagerTask @Inject constructor(
                 rileyLinkServiceData.setServiceState(RileyLinkServiceState.RileyLinkReady)
                 aapsLogger.info(LTag.PUMPBTCOMM, "Setting radio frequency to $lastGoodFrequency MHz")
                 rileyLinkCommunicationManager.setRadioFrequencyForPump(lastGoodFrequency)
-                if (rileyLinkCommunicationManager.tryToConnectToDevice()) rileyLinkServiceData.setServiceState(RileyLinkServiceState.PumpConnectorReady)
+                if (rileyLinkCommunicationManager.tryToConnectToDeviceAtStartup()) rileyLinkServiceData.setServiceState(RileyLinkServiceState.PumpConnectorReady)
                 else {
                     rileyLinkServiceData.setServiceState(RileyLinkServiceState.PumpConnectorError, RileyLinkError.NoContactWithDevice)
                     rileyLinkUtil.sendBroadcastMessage(RileyLinkConst.IPC.MSG_PUMP_tunePump)

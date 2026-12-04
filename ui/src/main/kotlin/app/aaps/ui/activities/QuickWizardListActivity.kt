@@ -137,19 +137,17 @@ class QuickWizardListActivity : TranslatedDaggerAppCompatActivity(), OnStartDrag
                     val quickWizardEntry = quickWizard[position]
 
                     if (actualBg != null && profile != null) {
-                        val wizard = quickWizardEntry.doCalc(profile, profileName, actualBg)
-
-                        if (wizard.calculatedTotalInsulin > 0.0 && quickWizardEntry.carbs() > 0.0) {
-                            val carbsAfterConstraints = constraintChecker.applyCarbsConstraints(ConstraintObject(quickWizardEntry.carbs(), aapsLogger)).value()
-                            if (abs(wizard.insulinAfterConstraints - wizard.calculatedTotalInsulin) >= pump.pumpDescription.pumpType.determineCorrectBolusStepSize(wizard.insulinAfterConstraints) || carbsAfterConstraints != quickWizardEntry.carbs()) {
-                                OKDialog.show(
-                                    it.context, rh.gs(app.aaps.core.ui.R.string.treatmentdeliveryerror), rh.gs(R.string.constraints_violation) + "\n" + rh.gs(
-                                        R.string
-                                            .change_your_input
-                                    )
-                                )
+                        val host = this@QuickWizardListActivity
+                        val calculate = { quickWizardEntry.doCalc(profile, profileName, actualBg) }
+                        val preview = calculate()
+                        if (preview.calculatedTotalInsulin > 0.0 && quickWizardEntry.carbs() > 0) {
+                            preview.prepareAndConfirm(host, quickWizardEntry, calculate) { wizard ->
+                                val carbsAfterConstraints = constraintChecker.applyCarbsConstraints(ConstraintObject(quickWizardEntry.carbs(), aapsLogger)).value()
+                                val step = pump.pumpDescription.pumpType.determineCorrectBolusStepSize(wizard.insulinAfterConstraints)
+                                val valid = abs(wizard.insulinAfterConstraints - wizard.calculatedTotalInsulin) < step && carbsAfterConstraints == quickWizardEntry.carbs()
+                                if (!valid) OKDialog.show(host, rh.gs(app.aaps.core.ui.R.string.treatmentdeliveryerror), rh.gs(R.string.constraints_violation) + "\n" + rh.gs(R.string.change_your_input))
+                                valid && wizard.calculatedTotalInsulin > 0.0
                             }
-                            wizard.confirmAndExecute(it.context, quickWizardEntry)
                         }
                     }
                     return@setOnLongClickListener true

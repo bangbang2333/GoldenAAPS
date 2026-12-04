@@ -1,6 +1,8 @@
 package app.aaps.ui.dialogs
 
+import androidx.fragment.app.FragmentActivity
 import android.content.Context
+import app.aaps.core.objects.extensions.reportBolusFailure
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -28,6 +30,7 @@ import app.aaps.core.interfaces.utils.DecimalFormatter
 import app.aaps.core.interfaces.utils.SafeParse
 import app.aaps.core.objects.constraints.ConstraintObject
 import app.aaps.core.objects.extensions.formatColor
+import app.aaps.core.ui.dialogs.BolusConfirmation
 import app.aaps.core.ui.dialogs.OKDialog
 import app.aaps.core.ui.toast.ToastUtils
 import app.aaps.core.utils.HtmlHelper
@@ -136,12 +139,29 @@ class TreatmentDialog : DialogFragmentWithDate() {
 
     override fun submit(): Boolean {
         if (_binding == null) return false
-        val pumpDescription = activePlugin.activePump.pumpDescription
+        val host = activity ?: return false
         val insulin = SafeParse.stringToDouble(binding.insulin.text)
+        val recordOnly = binding.recordOnly.isChecked
+        fun constrainedInsulin() = constraintChecker.applyBolusConstraints(ConstraintObject(insulin, aapsLogger)).value()
+        val preview = constrainedInsulin()
+        return BolusConfirmation.prepare(host, commandQueue, preview, recordOnly) { confirmation ->
+            val finalInsulin = if (confirmation.givesInsulin) constrainedInsulin() else preview
+            if (finalInsulin <= 0.0) confirmation.releaseForRecord()
+            showActions(host, confirmation, insulin, finalInsulin, recordOnly)
+        }
+    }
+
+    private fun showActions(
+        activity: FragmentActivity,
+        confirmation: BolusConfirmation,
+        insulin: Double,
+        insulinAfterConstraints: Double,
+        recordOnlyChecked: Boolean
+    ) {
+        val pumpDescription = activePlugin.activePump.pumpDescription
         val carbs = SafeParse.stringToInt(binding.carbs.text)
-        val recordOnlyChecked = binding.recordOnly.isChecked
         val actions: LinkedList<String?> = LinkedList()
-        val insulinAfterConstraints = constraintChecker.applyBolusConstraints(ConstraintObject(insulin, aapsLogger)).value()
+
         val carbsAfterConstraints = constraintChecker.applyCarbsConstraints(ConstraintObject(carbs, aapsLogger)).value()
 
         if (insulinAfterConstraints > 0) {
@@ -169,67 +189,62 @@ class TreatmentDialog : DialogFragmentWithDate() {
                 actions.add(rh.gs(R.string.carbs_constraint_applied).formatColor(context, rh, app.aaps.core.ui.R.attr.warningColor))
         }
         if (insulinAfterConstraints > 0 || carbsAfterConstraints > 0) {
-            activity?.let { activity ->
-                OKDialog.showConfirmation(activity, rh.gs(app.aaps.core.ui.R.string.overview_treatment_label), HtmlHelper.fromHtml(Joiner.on("<br/>").join(actions)), {
-                    val action = when {
-                        insulinAfterConstraints.equals(0.0) -> Action.CARBS
-                        carbsAfterConstraints == 0          -> Action.BOLUS
-                        else                                -> Action.TREATMENT
-                    }
-                    val detailedBolusInfo = DetailedBolusInfo()
-                    if (insulinAfterConstraints == 0.0) detailedBolusInfo.eventType = TE.Type.CARBS_CORRECTION
-                    if (carbsAfterConstraints == 0) detailedBolusInfo.eventType = TE.Type.CORRECTION_BOLUS
-                    detailedBolusInfo.insulin = insulinAfterConstraints
-                    detailedBolusInfo.carbs = carbsAfterConstraints.toDouble()
-                    detailedBolusInfo.context = context
-                    if (recordOnlyChecked) {
-                        if (detailedBolusInfo.insulin > 0)
-                            disposable += persistenceLayer.insertOrUpdateBolus(
-                                bolus = detailedBolusInfo.createBolus(),
-                                action = action,
-                                source = Sources.TreatmentDialog,
-                                note = if (insulinAfterConstraints != 0.0) rh.gs(app.aaps.core.ui.R.string.record) else ""
-                            ).subscribe()
+            confirmation.showConfirmation(rh.gs(app.aaps.core.ui.R.string.overview_treatment_label), HtmlHelper.fromHtml(Joiner.on("<br/>").join(actions)), {
+                val action = when {
+                    insulinAfterConstraints.equals(0.0) -> Action.CARBS
+                    carbsAfterConstraints == 0          -> Action.BOLUS
+                    else                                -> Action.TREATMENT
+                }
+                val detailedBolusInfo = DetailedBolusInfo()
+                if (insulinAfterConstraints == 0.0) detailedBolusInfo.eventType = TE.Type.CARBS_CORRECTION
+                if (carbsAfterConstraints == 0) detailedBolusInfo.eventType = TE.Type.CORRECTION_BOLUS
+                detailedBolusInfo.insulin = insulinAfterConstraints
+                detailedBolusInfo.carbs = carbsAfterConstraints.toDouble()
+                detailedBolusInfo.context = activity
+                if (recordOnlyChecked) {
+                    if (detailedBolusInfo.insulin > 0)
+                        disposable += persistenceLayer.insertOrUpdateBolus(
+                            bolus = detailedBolusInfo.createBolus(),
+                            action = action,
+                            source = Sources.TreatmentDialog,
+                            note = if (insulinAfterConstraints != 0.0) rh.gs(app.aaps.core.ui.R.string.record) else ""
+                        ).subscribe()
+                    if (detailedBolusInfo.carbs > 0)
+                        disposable += persistenceLayer.insertOrUpdateCarbs(
+                            carbs = detailedBolusInfo.createCarbs(),
+                            action = action,
+                            source = Sources.TreatmentDialog,
+                            note = if (carbsAfterConstraints != 0) rh.gs(app.aaps.core.ui.R.string.record) else ""
+                        ).subscribe()
+                } else {
+                    if (detailedBolusInfo.insulin > 0) {
+                        uel.log(
+                            action = action,
+                            source = Sources.TreatmentDialog,
+                            listValues = listOf(
+                                ValueWithUnit.Insulin(insulinAfterConstraints),
+                                ValueWithUnit.Gram(carbsAfterConstraints).takeIf { carbsAfterConstraints != 0 }
+                            ).filterNotNull()
+                        )
+                        confirmation.enqueue(detailedBolusInfo, object : Callback() {
+                            override fun run() {
+                                if (!result.success) {
+                                    uiInteraction.reportBolusFailure(result, rh, ctx)
+                                }
+                            }
+                        })
+                    } else {
                         if (detailedBolusInfo.carbs > 0)
                             disposable += persistenceLayer.insertOrUpdateCarbs(
-                                carbs = detailedBolusInfo.createCarbs(),
+                                detailedBolusInfo.createCarbs(),
                                 action = action,
-                                source = Sources.TreatmentDialog,
-                                note = if (carbsAfterConstraints != 0) rh.gs(app.aaps.core.ui.R.string.record) else ""
+                                source = Sources.TreatmentDialog
                             ).subscribe()
-                    } else {
-                        if (detailedBolusInfo.insulin > 0) {
-                            uel.log(
-                                action = action,
-                                source = Sources.TreatmentDialog,
-                                listValues = listOf(
-                                    ValueWithUnit.Insulin(insulinAfterConstraints),
-                                    ValueWithUnit.Gram(carbsAfterConstraints).takeIf { carbsAfterConstraints != 0 }
-                                ).filterNotNull()
-                            )
-                            commandQueue.bolus(detailedBolusInfo, object : Callback() {
-                                override fun run() {
-                                    if (!result.success) {
-                                        uiInteraction.runAlarm(result.comment, rh.gs(app.aaps.core.ui.R.string.treatmentdeliveryerror), app.aaps.core.ui.R.raw.boluserror)
-                                    }
-                                }
-                            })
-                        } else {
-                            if (detailedBolusInfo.carbs > 0)
-                                disposable += persistenceLayer.insertOrUpdateCarbs(
-                                    detailedBolusInfo.createCarbs(),
-                                    action = action,
-                                    source = Sources.TreatmentDialog
-                                ).subscribe()
-                        }
                     }
-                })
-            }
+                }
+            })
         } else
-            activity?.let { activity ->
-                OKDialog.show(activity, rh.gs(app.aaps.core.ui.R.string.overview_treatment_label), rh.gs(app.aaps.core.ui.R.string.no_action_selected))
-            }
-        return true
+            OKDialog.show(activity, rh.gs(app.aaps.core.ui.R.string.overview_treatment_label), rh.gs(app.aaps.core.ui.R.string.no_action_selected))
     }
 
     override fun onResume() {

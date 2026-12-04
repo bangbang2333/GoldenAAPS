@@ -11,6 +11,7 @@ import app.aaps.core.utils.DateTimeUtil
 import app.aaps.core.utils.pump.ByteUtil
 import app.aaps.pump.common.hw.rileylink.RileyLinkCommunicationManager
 import app.aaps.pump.common.hw.rileylink.RileyLinkUtil
+import app.aaps.pump.common.hw.rileylink.shouldStartAutomaticTuneUp
 import app.aaps.pump.common.hw.rileylink.ble.RFSpy
 import app.aaps.pump.common.hw.rileylink.ble.RileyLinkCommunicationException
 import app.aaps.pump.common.hw.rileylink.ble.data.RadioPacket
@@ -24,6 +25,7 @@ import app.aaps.pump.medtronic.MedtronicPumpPlugin
 import app.aaps.pump.medtronic.comm.history.RawHistoryPage
 import app.aaps.pump.medtronic.comm.history.pump.MedtronicPumpHistoryDecoder
 import app.aaps.pump.medtronic.comm.history.pump.PumpHistoryEntry
+import app.aaps.pump.medtronic.comm.history.pump.PumpHistoryReadFailure
 import app.aaps.pump.medtronic.comm.history.pump.PumpHistoryResult
 import app.aaps.pump.medtronic.comm.message.CarelinkLongMessageBody
 import app.aaps.pump.medtronic.comm.message.CarelinkShortMessageBody
@@ -83,14 +85,123 @@ class MedtronicCommunicationManager @Inject constructor(
     companion object {
 
         private const val MAX_COMMAND_TRIES = 3
+        private const val MAX_UNEXPECTED_RESPONSE_RETRIES = 1
+        private const val LEGACY_HISTORY_PAGES = 31
+        private const val MODERN_HISTORY_PAGES = 16
+        private const val HISTORY_FRAMES_PER_PAGE = 16
+        private const val HISTORY_PAGE_LENGTH = 1024
+        private const val HISTORY_PAGE_ATTEMPTS = 2
+        private const val HISTORY_FRAME_RESPONSE_ATTEMPTS = 3
+        // Match the proven 3.3.x history handshake. OrangeLink may deliver the
+        // history attention ACK later than normal status responses; repeating a
+        // 500 ms radio window causes the command to be abandoned too early.
+        private const val HISTORY_RESPONSE_TIMEOUT_MS = 4_000
+        private const val HISTORY_RF_RETRY_COUNT = 0
+        private const val ORANGE_712_HISTORY_WAKE_PROBE_ATTEMPTS = 2
         private const val DEFAULT_TIMEOUT = 2000
+        private const val TREATMENT_READ_INITIAL_TIMEOUT_MS = 4_000
         private const val RILEYLINK_TIMEOUT: Long = 15 * 60 * 1000L // 15 min
+        private const val RECENT_VERIFIED_COMMUNICATION_MS = 15_000L
+        private const val ORANGE_FIRST_PROBE_TIMEOUT_MS = 8_000
+        private const val FULL_PROBE_TIMEOUT_MS = 25_000
+        private const val STARTUP_QUICK_PROBE_FRESH_MS = 45_000L
+        private const val STARTUP_QUICK_PROBE_TIMEOUT_MS = 800
+        private const val STARTUP_RETRY_DELAY_MS = 300L
+        private const val STANDARD_RETRY_DELAY_MS = 1_000L
+
+        /** Reserve the transport response allowance before budgeting radio receive time. */
+        internal fun bolusWakeProbeTimeoutMs(remainingMillis: Long): Int? =
+            (remainingMillis - 7_500L).coerceAtMost(2_000L).takeIf { it >= 500L }?.toInt()
+
+        internal fun wakeProbeTimeoutMs(isOrangeLink: Boolean, retry: Int): Int =
+            if (isOrangeLink && retry == 0) ORANGE_FIRST_PROBE_TIMEOUT_MS else FULL_PROBE_TIMEOUT_MS
+
+        internal fun shouldUseStartupQuickProbe(
+            isOrangeLink: Boolean,
+            pumpModel: MedtronicDeviceType,
+            lastVerifiedCommunication: Long,
+            now: Long
+        ): Boolean {
+            if (!isOrangeLink || pumpModel !== MedtronicDeviceType.Medtronic_712 || lastVerifiedCommunication <= 0L) return false
+            return now - lastVerifiedCommunication in 0L..STARTUP_QUICK_PROBE_FRESH_MS
+        }
+
+        internal fun startupRetryDelayMs(isOrangeLink: Boolean, pumpModel: MedtronicDeviceType): Long =
+            if (isOrangeLink && pumpModel === MedtronicDeviceType.Medtronic_712) STARTUP_RETRY_DELAY_MS else STANDARD_RETRY_DELAY_MS
+
+        internal fun historyRepeatedWakeProbeAttempts(isOrangeLink: Boolean, pumpModel: MedtronicDeviceType): Int =
+            if (isOrangeLink && pumpModel === MedtronicDeviceType.Medtronic_712) ORANGE_712_HISTORY_WAKE_PROBE_ATTEMPTS else 0
+
+        internal fun historyPageLimit(model: MedtronicDeviceType): Int =
+            if (model === MedtronicDeviceType.Medtronic_512 || model === MedtronicDeviceType.Medtronic_712) LEGACY_HISTORY_PAGES else MODERN_HISTORY_PAGES
+
+        internal fun canFinishAtHistoryPageBoundary(
+            pageNumber: Int,
+            failure: PumpHistoryReadFailure,
+            hasValidEntries: Boolean
+        ): Boolean = pageNumber > 0 &&
+            failure === PumpHistoryReadFailure.NoMoreHistoryPages &&
+            hasValidEntries
+
+        internal fun shouldRestartHistoryPage(failure: PumpHistoryReadFailure): Boolean =
+            failure === PumpHistoryReadFailure.FrameTimeout ||
+                failure === PumpHistoryReadFailure.FrameMismatch ||
+                failure === PumpHistoryReadFailure.ShortPage ||
+                failure === PumpHistoryReadFailure.Checksum
+
+        internal fun responseMatchesRequest(requested: MedtronicCommandType, received: MedtronicCommandType?): Boolean =
+            received === requested
+
+        internal fun responseAddressMatches(expected: ByteArray?, received: ByteArray?): Boolean =
+            expected != null && received != null && expected.contentEquals(received)
+
+        internal fun minimumPayloadLength(commandType: MedtronicCommandType, pumpModel: MedtronicDeviceType): Int =
+            when (commandType) {
+                MedtronicCommandType.PumpModel            -> 4
+                MedtronicCommandType.GetRealTimeClock     -> 7
+                MedtronicCommandType.GetBatteryStatus     -> 1
+                MedtronicCommandType.GetRemainingInsulin  -> if (pumpModel.bolusStrokes == 40) 4 else 2
+                // Legacy x12 pumps may return either the 5-byte or 6-byte TBR form; both are
+                // explicitly decoded by getTemporaryBasal(). Rejecting the valid 5-byte form can
+                // turn a safety zero-temp into a false communication failure.
+                MedtronicCommandType.ReadTemporaryBasal   -> 5
+                else                                      -> commandType.expectedLength
+            }
+
+        internal fun isBatteryPayloadPlausible(rawContent: ByteArray): Boolean {
+            if (rawContent.isEmpty() || ByteUtil.asUINT8(rawContent[0]) !in 0..2) return false
+            if (rawContent.size == 1) return true
+            val voltage =
+                if (rawContent.size == 2) ByteUtil.asUINT8(rawContent[1]) / 100.0
+                else ByteUtil.toInt(rawContent[1], rawContent[2]) / 100.0
+            return voltage in 0.5..2.0
+        }
+
+        internal fun isReservoirValuePlausible(value: Double, configuredCapacity: Int): Boolean {
+            val maximum = configuredCapacity.takeIf { it > 0 }?.toDouble() ?: 300.0
+            return value.isFinite() && value in 0.0..maximum
+        }
+
+        internal fun shouldGrantUnexpectedResponseRetry(retriesAlreadyGranted: Int): Boolean =
+            retriesAlreadyGranted < MAX_UNEXPECTED_RESPONSE_RETRIES
+
+        internal fun shouldRetryHistoryFrameResponse(attemptsUsed: Int): Boolean =
+            attemptsUsed < HISTORY_FRAME_RESPONSE_ATTEMPTS
+
     }
 
     var errorResponse: String? = null
         private set
     private val debugSetCommands = false
     private var doWakeUpBeforeCommand = true
+    @Volatile var lastHistoryReadFailure: PumpHistoryReadFailure? = null
+        private set
+    @Volatile var consecutiveHistoryAttentionFailures: Int = 0
+        private set
+
+    private data class HistoryCommandAttempt(val response: PumpMessage? = null, val failure: PumpHistoryReadFailure? = null)
+    private data class HistoryPageAttempt(val page: RawHistoryPage? = null, val failure: PumpHistoryReadFailure? = null)
+    private data class FramedWriteAttempt(val acknowledged: Boolean, val payloadStarted: Boolean)
 
     @Inject
     fun onInit() {
@@ -99,7 +210,16 @@ class MedtronicCommunicationManager @Inject constructor(
     }
 
     override fun createResponseMessage(payload: ByteArray): PumpMessage {
-        return PumpMessage(aapsLogger, payload)
+        return PumpMessage(aapsLogger, payload).also { response ->
+            val expectedAddress = rileyLinkServiceData.pumpIDBytes
+            val addressMatches = response.address != null && expectedAddress.contentEquals(response.address)
+            if (!response.isValid() || !addressMatches || response.commandType === MedtronicCommandType.InvalidCommand) {
+                aapsLogger.warn(
+                    LTag.PUMPCOMM,
+                    "MedtronicResponseDiagnostic ${response.diagnosticSummary(expectedAddress)}"
+                )
+            }
+        }
     }
 
     override fun setPumpDeviceState(pumpDeviceState: PumpDeviceState) {
@@ -114,23 +234,82 @@ class MedtronicCommunicationManager @Inject constructor(
         return isDeviceReachable(false)
     }
 
+    fun isDeviceReachable(abortRequested: () -> Boolean, remainingWakeMillis: (() -> Long)? = null): Boolean =
+        isDeviceReachable(canPreventTuneUp = false, startupProbe = false, abortRequested = abortRequested,
+            treatmentProbe = true, remainingWakeMillis = remainingWakeMillis)
+
     /**
      * We do actual wakeUp and compare PumpModel with currently selected one. If returned model is
      * not Unknown, pump is reachable.
      *
      * @return
      */
-    private fun isDeviceReachable(canPreventTuneUp: Boolean): Boolean {
+    private fun isDeviceReachable(
+        canPreventTuneUp: Boolean,
+        startupProbe: Boolean = false,
+        abortRequested: () -> Boolean = { false },
+        treatmentProbe: Boolean = false,
+        remainingWakeMillis: (() -> Long)? = null
+    ): Boolean {
+        if (abortRequested()) {
+            aapsLogger.info(LTag.PUMPCOMM, "Medtronic wake probe aborted before first attempt")
+            return false
+        }
+        if (treatmentProbe && (remainingWakeMillis == null || remainingWakeMillis() >= 8_300L) && quickTreatmentProbe()) return true
+        if (abortRequested()) return false
         val state = medtronicPumpStatus.pumpDeviceState
         if (state !== PumpDeviceState.PumpUnreachable) medtronicPumpStatus.pumpDeviceState = PumpDeviceState.WakingUp
-        for (retry in 0..4) {
-            aapsLogger.debug(LTag.PUMPCOMM, "isDeviceReachable. Waking pump... " + if (retry != 0) " (retry $retry)" else "")
-            val connected = connectToDevice()
+        val use712OrangeStartupPolicy =
+            startupProbe && rileyLinkServiceData.isOrange && medtronicPumpStatus.medtronicDeviceType === MedtronicDeviceType.Medtronic_712
+        if (
+            use712OrangeStartupPolicy && shouldUseStartupQuickProbe(
+                isOrangeLink = true,
+                pumpModel = medtronicPumpStatus.medtronicDeviceType,
+                lastVerifiedCommunication = medtronicPumpStatus.lastConnection,
+                now = System.currentTimeMillis()
+            )
+        ) {
+            val startedAt = SystemClock.elapsedRealtime()
+            val connected = connectToDevice(STARTUP_QUICK_PROBE_TIMEOUT_MS, repeatCount = 0)
+            aapsLogger.info(
+                LTag.PUMPCOMM,
+                "MedtronicStartupTiming stage=recent_quick_probe repeatCount=0 timeoutMs=$STARTUP_QUICK_PROBE_TIMEOUT_MS elapsedMs=${SystemClock.elapsedRealtime() - startedAt} outcome=${if (connected) "ack" else "fallback_full_wake"}"
+            )
             if (connected) return true
-            SystemClock.sleep(1000)
+        }
+        val retryDelayMs =
+            if (use712OrangeStartupPolicy) startupRetryDelayMs(true, medtronicPumpStatus.medtronicDeviceType)
+            else STANDARD_RETRY_DELAY_MS
+        val maxAttempts = if (remainingWakeMillis != null) 2 else 5
+        for (retry in 0 until maxAttempts) {
+            if (abortRequested()) {
+                medtronicPumpStatus.pumpDeviceState = state
+                aapsLogger.info(LTag.PUMPCOMM, "Medtronic wake probe aborted before attempt=${retry + 1}")
+                return false
+            }
+            val startedAt = SystemClock.elapsedRealtime()
+            val timeoutMs = if (remainingWakeMillis != null) {
+                bolusWakeProbeTimeoutMs(remainingWakeMillis()) ?: break
+            } else wakeProbeTimeoutMs(retry)
+            aapsLogger.debug(LTag.PUMPCOMM, "isDeviceReachable. Waking pump... " + if (retry != 0) " (retry $retry)" else "")
+            val connected = connectToDevice(timeoutMs, repeatCount = 200)
+            aapsLogger.info(
+                LTag.PUMPCOMM,
+                "MedtronicBolusTiming stage=wake_probe attempt=${retry + 1} timeoutMs=$timeoutMs elapsedMs=${SystemClock.elapsedRealtime() - startedAt} outcome=${if (connected) "ack" else "no_response"}"
+            )
+            if (connected) return true
+            if (abortRequested()) {
+                medtronicPumpStatus.pumpDeviceState = state
+                aapsLogger.info(LTag.PUMPCOMM, "Medtronic wake probe aborted after attempt=${retry + 1}")
+                return false
+            }
+            if (retry + 1 < maxAttempts) {
+                val delayMs = if (remainingWakeMillis != null) minOf(300L, remainingWakeMillis().coerceAtLeast(0L)) else retryDelayMs
+                SystemClock.sleep(delayMs)
+            }
         }
         if (state !== PumpDeviceState.PumpUnreachable) medtronicPumpStatus.pumpDeviceState = PumpDeviceState.PumpUnreachable
-        if (!canPreventTuneUp) {
+        if (!canPreventTuneUp && shouldStartAutomaticTuneUp(rileyLinkServiceData.targetDevice.tuneUpEnabled, rileyLinkServiceData.isOrange)) {
             val diff = System.currentTimeMillis() - medtronicPumpStatus.lastConnection
             if (diff > RILEYLINK_TIMEOUT) {
                 serviceTaskExecutor.startTask(wakeAndTuneTaskProvider.get())
@@ -139,24 +318,50 @@ class MedtronicCommunicationManager @Inject constructor(
         return false
     }
 
-    private fun connectToDevice(): Boolean {
+    /** Read-only exchange; a successful reply must still match the configured pump. */
+    fun quickTreatmentProbe(): Boolean {
+        val startedAt = SystemClock.elapsedRealtime()
+        val connected = try {
+            connectToDevice(STARTUP_QUICK_PROBE_TIMEOUT_MS, repeatCount = 0)
+        } catch (exception: RileyLinkCommunicationException) {
+            aapsLogger.warn(LTag.PUMPCOMM, "Read-only treatment probe failed: ${exception.message}")
+            false
+        }
+        aapsLogger.info(LTag.PUMPCOMM,
+            "MedtronicBolusTiming stage=treatment_quick_probe elapsedMs=${SystemClock.elapsedRealtime() - startedAt} outcome=${if (connected) "verified" else "fallback_full_wake"}")
+        return connected
+    }
+
+    internal fun wakeProbeTimeoutMs(retry: Int): Int =
+        wakeProbeTimeoutMs(rileyLinkServiceData.isOrange, retry)
+
+    fun hasRecentVerifiedCommunication(): Boolean =
+        medtronicUtil.isModelSet &&
+            medtronicPumpStatus.medtronicDeviceType === medtronicUtil.medtronicPumpModel &&
+            System.currentTimeMillis() - medtronicPumpStatus.lastConnection in 0..RECENT_VERIFIED_COMMUNICATION_MS
+
+    private fun connectToDevice(timeoutMs: Int, repeatCount: Int): Boolean {
         val state = medtronicPumpStatus.pumpDeviceState
 
         // check connection
         val pumpMsgContent = createPumpMessageContent(RLMessageType.ReadSimpleData) // simple
         val rfSpyResponse = rfspy.transmitThenReceive(
-            RadioPacket(rileyLinkUtil, pumpMsgContent), 0.toByte(), 200.toByte(), 0.toByte(), 0.toByte(), 25000, 0.toByte()
+            RadioPacket(rileyLinkUtil, pumpMsgContent), 0.toByte(), repeatCount.toByte(), 0.toByte(), 0.toByte(), timeoutMs, 0.toByte()
         )
         aapsLogger.info(LTag.PUMPCOMM, "wakeup: raw response is " + ByteUtil.shortHexString(rfSpyResponse?.raw))
         if (rfSpyResponse?.wasTimeout() == true) {
             aapsLogger.error(LTag.PUMPCOMM, "isDeviceReachable. Failed to find pump (timeout).")
         } else if (rfSpyResponse?.looksLikeRadioPacket() == true) {
-            val radioResponse = radioResponseProvider.get()
             try {
-                radioResponse.init(rfSpyResponse.raw)
+                // Keep the originating SendAndListen command attached while decoding.
+                // Local 4b6b responses require that metadata; constructing RadioResponse
+                // directly treats the still-encoded payload as a decoded pump message.
+                val radioResponse = rfSpyResponse.getRadioResponse()
                 if (radioResponse.isValid()) {
                     val pumpResponse = createResponseMessage(radioResponse.getPayload())
-                    if (!pumpResponse.isValid()) {
+                    if (!pumpResponse.isValid() ||
+                        !responseAddressMatches(rileyLinkServiceData.pumpIDBytes, pumpResponse.address) ||
+                        !responseMatchesRequest(MedtronicCommandType.PumpModel, pumpResponse.commandType)) {
                         aapsLogger.warn(
                             LTag.PUMPCOMM, String.format(
                                 Locale.ENGLISH, "Response is invalid ! [interrupted=%b, timeout=%b]", rfSpyResponse.wasInterrupted(),
@@ -168,9 +373,10 @@ class MedtronicCommunicationManager @Inject constructor(
                         // radioResponse.rssi;
                         val dataResponse = medtronicConverter.decodeModel(pumpResponse.rawContent)
                         val pumpModel = dataResponse as MedtronicDeviceType?
-                        val valid = pumpModel !== MedtronicDeviceType.Unknown_Device
+                        val recognized = pumpModel != null && pumpModel !== MedtronicDeviceType.Unknown_Device
+                        val valid = recognized && pumpModel === medtronicPumpStatus.medtronicDeviceType
                         if (!medtronicUtil.isModelSet && valid) {
-                            medtronicUtil.medtronicPumpModel = pumpModel!!
+                            medtronicUtil.medtronicPumpModel = pumpModel
                             medtronicUtil.isModelSet = true
                         }
                         aapsLogger.debug(
@@ -212,35 +418,225 @@ class MedtronicCommunicationManager @Inject constructor(
         return isDeviceReachable(true)
     }
 
-    @Throws(RileyLinkCommunicationException::class)
-    private fun runCommandWithArgs(msg: PumpMessage): PumpMessage {
-        if (debugSetCommands) aapsLogger.debug(LTag.PUMPCOMM, "Run command with Args: ")
-        val rVal: PumpMessage
+    override fun tryToConnectToDeviceAtStartup(): Boolean {
+        return isDeviceReachable(canPreventTuneUp = true, startupProbe = true)
+    }
+
+    private fun runHistoryCommandWithArgs(msg: PumpMessage): HistoryCommandAttempt {
         val shortMessage = makePumpMessage(msg.commandType, CarelinkShortMessageBody(byteArrayOf(0)))
-        // look for ack from short message
-        val shortResponse = sendAndListen(shortMessage)
-        return if (shortResponse.commandType === MedtronicCommandType.CommandACK) {
-            if (debugSetCommands) aapsLogger.debug(LTag.PUMPCOMM, "Run command with Args: Got ACK response")
-            rVal = sendAndListen(msg)
-            if (debugSetCommands) aapsLogger.debug(LTag.PUMPCOMM, "2nd Response: $rVal")
-            rVal
-        } else {
-            aapsLogger.error(LTag.PUMPCOMM, "runCommandWithArgs: Pump did not ack Attention packet")
-            PumpMessage(aapsLogger, "No ACK after Attention packet.")
+        val shortResponse = try {
+            sendAndListen(
+                shortMessage,
+                HISTORY_RESPONSE_TIMEOUT_MS,
+                repeatCount = 0,
+                retryCount = HISTORY_RF_RETRY_COUNT
+            )
+        } catch (exception: RileyLinkCommunicationException) {
+            aapsLogger.warn(LTag.PUMPCOMM, "MedtronicHistory stage=attention outcome=timeout error=${exception.message}")
+            return HistoryCommandAttempt(failure = PumpHistoryReadFailure.AttentionTimeout)
+        }
+        if (shortResponse.commandType !== MedtronicCommandType.CommandACK) {
+            aapsLogger.warn(LTag.PUMPCOMM, "MedtronicHistory stage=attention outcome=rejected response=${shortResponse.commandType}")
+            return HistoryCommandAttempt(failure = PumpHistoryReadFailure.AttentionRejected)
+        }
+
+        val response = try {
+            sendAndListen(
+                msg,
+                HISTORY_RESPONSE_TIMEOUT_MS,
+                repeatCount = 0,
+                retryCount = HISTORY_RF_RETRY_COUNT
+            )
+        } catch (exception: RileyLinkCommunicationException) {
+            aapsLogger.warn(LTag.PUMPCOMM, "MedtronicHistory stage=arguments outcome=timeout error=${exception.message}")
+            return HistoryCommandAttempt(failure = PumpHistoryReadFailure.ArgumentsTimeout)
+        }
+        if (response.commandType === MedtronicCommandType.CommandNAK) {
+            aapsLogger.info(LTag.PUMPCOMM, "MedtronicHistory stage=first_frame outcome=no_more_pages")
+            return HistoryCommandAttempt(failure = PumpHistoryReadFailure.NoMoreHistoryPages)
+        }
+        if (response.commandType !== MedtronicCommandType.GetHistoryData || response.messageBody?.txData?.isEmpty() != false) {
+            aapsLogger.warn(LTag.PUMPCOMM, "MedtronicHistory stage=first_frame outcome=unexpected response=${response.commandType}")
+            return HistoryCommandAttempt(failure = PumpHistoryReadFailure.UnexpectedFirstResponse)
+        }
+        return HistoryCommandAttempt(response = response)
+    }
+
+    private fun forceHistoryRadioWake(): Boolean {
+        val repeatedWakeProbeAttempts = historyRepeatedWakeProbeAttempts(
+            rileyLinkServiceData.isOrange,
+            medtronicPumpStatus.medtronicDeviceType
+        )
+        if (repeatedWakeProbeAttempts > 0) {
+            var pumpVerified = false
+            for (attempt in 0 until repeatedWakeProbeAttempts) {
+                val startedAt = SystemClock.elapsedRealtime()
+                pumpVerified = connectToDevice(ORANGE_FIRST_PROBE_TIMEOUT_MS, repeatCount = 200)
+                aapsLogger.info(
+                    LTag.PUMPCOMM,
+                    "MedtronicHistory stage=radio_wake_probe attempt=${attempt + 1} " +
+                        "timeoutMs=$ORANGE_FIRST_PROBE_TIMEOUT_MS elapsedMs=${SystemClock.elapsedRealtime() - startedAt} " +
+                        "outcome=${if (pumpVerified) "pump_awake_and_verified" else "no_response"}"
+                )
+                if (pumpVerified) break
+                if (attempt + 1 < repeatedWakeProbeAttempts) SystemClock.sleep(STARTUP_RETRY_DELAY_MS)
+            }
+            if (!pumpVerified) {
+                aapsLogger.warn(LTag.PUMPCOMM, "MedtronicHistory stage=radio_wake_probe outcome=failed")
+                return false
+            }
+        }
+        val wakeMessage = makePumpMessage(
+            MedtronicCommandType.RFPowerOn,
+            CarelinkLongMessageBody(byteArrayOf(2, 1, receiverDeviceAwakeForMinutes.toByte()))
+        )
+        val shortWake = makePumpMessage(MedtronicCommandType.RFPowerOn, CarelinkShortMessageBody(byteArrayOf(0)))
+        return try {
+            val attention = sendAndListen(
+                shortWake,
+                HISTORY_RESPONSE_TIMEOUT_MS,
+                repeatCount = 0,
+                retryCount = 1
+            )
+            if (attention.commandType !== MedtronicCommandType.CommandACK) {
+                aapsLogger.warn(LTag.PUMPCOMM, "MedtronicHistory stage=radio_wake_attention outcome=rejected response=${attention.commandType}")
+                false
+            } else {
+                val response = sendAndListen(
+                    wakeMessage,
+                    HISTORY_RESPONSE_TIMEOUT_MS,
+                    repeatCount = 0,
+                    retryCount = 1
+                )
+                val success = response.commandType === MedtronicCommandType.CommandACK
+                aapsLogger.info(LTag.PUMPCOMM, "MedtronicHistory stage=radio_wake outcome=${if (success) "ack" else "rejected"}")
+                success
+            }
+        } catch (exception: RileyLinkCommunicationException) {
+            aapsLogger.warn(LTag.PUMPCOMM, "MedtronicHistory stage=radio_wake outcome=timeout error=${exception.message}")
+            false
         }
     }
 
+    private fun readHistoryPageOnce(pageNumber: Int, allowRadioWakeRecovery: Boolean): HistoryPageAttempt {
+        val getHistoryMsg = makePumpMessage(
+            MedtronicCommandType.GetHistoryData,
+            GetHistoryPageCarelinkMessageBody(pageNumber)
+        )
+        var commandAttempt = runHistoryCommandWithArgs(getHistoryMsg)
+        if (allowRadioWakeRecovery &&
+            (commandAttempt.failure === PumpHistoryReadFailure.AttentionTimeout || commandAttempt.failure === PumpHistoryReadFailure.AttentionRejected)
+        ) {
+            aapsLogger.info(LTag.PUMPCOMM, "MedtronicHistory stage=attention recovery=radio_wake page=$pageNumber")
+            if (!forceHistoryRadioWake()) return HistoryPageAttempt(failure = PumpHistoryReadFailure.RadioWakeFailed)
+            SystemClock.sleep(150)
+            commandAttempt = runHistoryCommandWithArgs(getHistoryMsg)
+        }
+        commandAttempt.failure?.let { return HistoryPageAttempt(failure = it) }
+
+        val rawHistoryPage = RawHistoryPage(aapsLogger)
+        val ackMsg = makePumpMessage(MedtronicCommandType.CommandACK, PumpAckMessageBody())
+        var currentResponse = GetHistoryPageCarelinkMessageBody(commandAttempt.response!!.messageBody!!.txData)
+        for (expectedFrameNumber in 1..HISTORY_FRAMES_PER_PAGE) {
+            val frameData = currentResponse.frameData
+            if (frameData.size != PumpMessage.FRAME_DATA_LENGTH || currentResponse.frameNumber != expectedFrameNumber) {
+                aapsLogger.warn(
+                    LTag.PUMPCOMM,
+                    "MedtronicHistory stage=frame outcome=mismatch page=$pageNumber expected=$expectedFrameNumber received=${currentResponse.frameNumber} length=${frameData.size}"
+                )
+                return HistoryPageAttempt(failure = PumpHistoryReadFailure.FrameMismatch)
+            }
+            rawHistoryPage.appendData(frameData)
+            medtronicUtil.setCurrentCommand(MedtronicCommandType.GetHistoryData, pageNumber, currentResponse.frameNumber)
+            aapsLogger.info(LTag.PUMPCOMM, "getPumpHistory: Got frame ${currentResponse.frameNumber} of Page $pageNumber")
+
+            if (expectedFrameNumber < HISTORY_FRAMES_PER_PAGE) {
+                var nextResponse: PumpMessage? = null
+                var lastFailure = PumpHistoryReadFailure.FrameMismatch
+                var attemptsUsed = 0
+                while (shouldRetryHistoryFrameResponse(attemptsUsed)) {
+                    attemptsUsed++
+                    val response = try {
+                        sendAndListen(
+                            ackMsg,
+                            HISTORY_RESPONSE_TIMEOUT_MS,
+                            repeatCount = 0,
+                            retryCount = HISTORY_RF_RETRY_COUNT
+                        )
+                    } catch (exception: RileyLinkCommunicationException) {
+                        lastFailure = PumpHistoryReadFailure.FrameTimeout
+                        aapsLogger.warn(
+                            LTag.PUMPCOMM,
+                            "MedtronicHistory stage=frame outcome=timeout page=$pageNumber expected=${expectedFrameNumber + 1} attempt=$attemptsUsed error=${exception.message}"
+                        )
+                        continue
+                    }
+                    if (response.commandType === MedtronicCommandType.GetHistoryData && response.messageBody?.txData?.isEmpty() == false) {
+                        nextResponse = response
+                        break
+                    }
+                    lastFailure = PumpHistoryReadFailure.FrameMismatch
+                    aapsLogger.warn(
+                        LTag.PUMPCOMM,
+                        "MedtronicHistory stage=frame outcome=unexpected page=$pageNumber expected=${expectedFrameNumber + 1} attempt=$attemptsUsed response=${response.commandType}"
+                    )
+                }
+                if (nextResponse == null) return HistoryPageAttempt(failure = lastFailure)
+                currentResponse = GetHistoryPageCarelinkMessageBody(nextResponse.messageBody!!.txData)
+            }
+        }
+        if (rawHistoryPage.length != HISTORY_PAGE_LENGTH) {
+            aapsLogger.warn(LTag.PUMPCOMM, "MedtronicHistory stage=page_length page=$pageNumber expected=$HISTORY_PAGE_LENGTH received=${rawHistoryPage.length}")
+            return HistoryPageAttempt(failure = PumpHistoryReadFailure.ShortPage)
+        }
+        if (!rawHistoryPage.isChecksumOK) {
+            aapsLogger.warn(LTag.PUMPCOMM, "MedtronicHistory stage=checksum outcome=invalid page=$pageNumber")
+            return HistoryPageAttempt(failure = PumpHistoryReadFailure.Checksum)
+        }
+        return HistoryPageAttempt(page = rawHistoryPage)
+    }
+
+    private fun readHistoryPage(pageNumber: Int, allowRadioWakeRecovery: Boolean): HistoryPageAttempt {
+        var lastAttempt = HistoryPageAttempt(failure = PumpHistoryReadFailure.UnexpectedFirstResponse)
+        for (attempt in 0 until HISTORY_PAGE_ATTEMPTS) {
+            lastAttempt = readHistoryPageOnce(pageNumber, allowRadioWakeRecovery && attempt == 0)
+            if (lastAttempt.page != null || lastAttempt.failure?.let(::shouldRestartHistoryPage) != true) return lastAttempt
+            aapsLogger.warn(
+                LTag.PUMPCOMM,
+                "MedtronicHistory stage=page_retry page=$pageNumber attempt=${attempt + 1} failure=${lastAttempt.failure}"
+            )
+        }
+        return lastAttempt
+    }
+
+    private fun finishHistoryRead(failure: PumpHistoryReadFailure?) {
+        lastHistoryReadFailure = failure
+        consecutiveHistoryAttentionFailures = when (failure) {
+            PumpHistoryReadFailure.AttentionTimeout,
+            PumpHistoryReadFailure.AttentionRejected,
+            PumpHistoryReadFailure.RadioWakeFailed -> consecutiveHistoryAttentionFailures + 1
+
+            else                                   -> 0
+        }
+        aapsLogger.info(
+            LTag.PUMPCOMM,
+            "MedtronicHistory outcome=${if (failure == null) "success" else "failed"} failure=$failure attentionFailureStreak=$consecutiveHistoryAttentionFailures"
+        )
+    }
+
     @Suppress("SameParameterValue")
-    @Throws(RileyLinkCommunicationException::class)
-    private fun runCommandWithFrames(commandType: MedtronicCommandType, frames: List<List<Byte>>): PumpMessage? {
+    private fun runCommandWithFrames(commandType: MedtronicCommandType, frames: List<List<Byte>>): FramedWriteAttempt {
         aapsLogger.debug(LTag.PUMPCOMM, "Run command with Frames: " + commandType.name)
-        var rVal: PumpMessage? = null
         val shortMessage = makePumpMessage(commandType, CarelinkShortMessageBody(byteArrayOf(0)))
-        // look for ack from short message
-        val shortResponse = sendAndListen(shortMessage)
-        if (shortResponse.commandType !== MedtronicCommandType.CommandACK) {
+        val shortResponse = try {
+            sendAndListen(shortMessage)
+        } catch (exception: RileyLinkCommunicationException) {
+            aapsLogger.warn(LTag.PUMPCOMM, "runCommandWithFrames: Attention timed out before any profile data was sent [error=${exception.message}]")
+            return FramedWriteAttempt(acknowledged = false, payloadStarted = false)
+        }
+        if (!isAcknowledgementFromConfiguredPump(shortResponse)) {
             aapsLogger.error(LTag.PUMPCOMM, "runCommandWithFrames: Pump did not ack Attention packet")
-            return PumpMessage(aapsLogger, "No ACK after start message.")
+            return FramedWriteAttempt(acknowledged = false, payloadStarted = false)
         } else {
             aapsLogger.debug(LTag.PUMPCOMM, "Run command with Frames: Got ACK response for Attention packet")
         }
@@ -250,24 +646,32 @@ class MedtronicCommunicationManager @Inject constructor(
 
             // aapsLogger.debug(LTag.PUMPCOMM,"Frame {} data:\n{}", frameNr, ByteUtil.getCompactString(frameData));
             val msg = makePumpMessage(commandType, CarelinkLongMessageBody(frameData))
-            rVal = sendAndListen(msg)
+            val response = try {
+                sendAndListen(msg)
+            } catch (exception: RileyLinkCommunicationException) {
+                aapsLogger.warn(
+                    LTag.PUMPCOMM,
+                    "runCommandWithFrames: Profile frame #$frameNr may have been sent but ACK is missing [error=${exception.message}]"
+                )
+                return FramedWriteAttempt(acknowledged = false, payloadStarted = true)
+            }
 
             // aapsLogger.debug(LTag.PUMPCOMM,"PumpResponse: " + rval);
-            if (rVal.commandType !== MedtronicCommandType.CommandACK) {
+            if (!isAcknowledgementFromConfiguredPump(response)) {
                 aapsLogger.error(LTag.PUMPCOMM, "runCommandWithFrames: Pump did not ACK frame #$frameNr")
                 aapsLogger.error(
                     LTag.PUMPCOMM, String.format(
                         Locale.ENGLISH, "Run command with Frames FAILED (command=%s, response=%s)", commandType.name,
-                        rVal.toString()
+                        response.toString()
                     )
                 )
-                return PumpMessage(aapsLogger, "No ACK after frame #$frameNr")
+                return FramedWriteAttempt(acknowledged = false, payloadStarted = true)
             } else {
                 aapsLogger.debug(LTag.PUMPCOMM, "Run command with Frames: Got ACK response for frame #$frameNr")
             }
             frameNr++
         }
-        return rVal
+        return FramedWriteAttempt(acknowledged = true, payloadStarted = frames.isNotEmpty())
     }
 
     fun getPumpHistory(lastEntry: PumpHistoryEntry?, targetDate: LocalDateTime?): PumpHistoryResult {
@@ -275,128 +679,68 @@ class MedtronicCommunicationManager @Inject constructor(
         if (doWakeUpBeforeCommand) wakeUp(receiverDeviceAwakeForMinutes, false)
         aapsLogger.debug(LTag.PUMPCOMM, "Current command: " + medtronicUtil.getCurrentCommand())
         medtronicPumpStatus.pumpDeviceState = PumpDeviceState.Active
-        var doneWithError = false
-        for (pageNumber in 0..4) {
-            val rawHistoryPage = RawHistoryPage(aapsLogger)
-            // wakeUp(receiverDeviceAwakeForMinutes, false);
-            val getHistoryMsg = makePumpMessage(
-                MedtronicCommandType.GetHistoryData,
-                GetHistoryPageCarelinkMessageBody(pageNumber)
-            )
-            aapsLogger.info(LTag.PUMPCOMM, "getPumpHistory: Page $pageNumber")
-            // aapsLogger.info(LTag.PUMPCOMM,"getPumpHistoryPage("+pageNumber+"): "+ByteUtil.shortHexString(getHistoryMsg.getTxData()));
-            // Ask the pump to transfer history (we get first frame?)
-            var firstResponse: PumpMessage? = null
-            var failed = false
-            medtronicUtil.setCurrentCommand(MedtronicCommandType.GetHistoryData, pageNumber, null)
-            for (retries in 0 until MAX_COMMAND_TRIES) {
-                try {
-                    firstResponse = runCommandWithArgs(getHistoryMsg)
-                    failed = false
-                    break
-                } catch (_: RileyLinkCommunicationException) {
-                    aapsLogger.error(LTag.PUMPCOMM, String.format(Locale.ENGLISH, "First call for PumpHistory failed (retry=%d)", retries))
-                    failed = true
-                }
-            }
-            if (failed) {
+        val pageLimit = historyPageLimit(medtronicUtil.medtronicPumpModel)
+        for (pageNumber in 0 until pageLimit) {
+            if (pageNumber > 0 && medtronicPumpPlugin.canYieldBackgroundReadToTreatmentCommand()) {
+                aapsLogger.info(LTag.PUMPCOMM, "Pausing Medtronic history download between complete pages for a pending treatment command")
                 medtronicPumpStatus.pumpDeviceState = PumpDeviceState.Sleeping
+                finishHistoryRead(PumpHistoryReadFailure.YieldedForBolus)
                 return pumpTotalResult
             }
-
-            // aapsLogger.info(LTag.PUMPCOMM,"getPumpHistoryPage("+pageNumber+"): " + ByteUtil.shortHexString(firstResponse.getContents()));
-            val ackMsg = makePumpMessage(MedtronicCommandType.CommandACK, PumpAckMessageBody())
-            var currentResponse = GetHistoryPageCarelinkMessageBody(firstResponse!!.messageBody!!.txData)
-            var expectedFrameNum = 1
-            var done = false
-            // while (expectedFrameNum == currentResponse.getFrameNumber()) {
-            var failures = 0
-            while (!done) {
-                // examine current response for problems.
-                val frameData = currentResponse.frameData
-                if (frameData.isNotEmpty() && currentResponse.frameNumber == expectedFrameNum) {
-                    // success! got a frame.
-                    if (frameData.size != 64) {
-                        aapsLogger.warn(LTag.PUMPCOMM, "Expected frame of length 64, got frame of length " + frameData.size)
-                        // but append it anyway?
-                    }
-                    // handle successful frame data
-                    rawHistoryPage.appendData(currentResponse.frameData)
-                    // RileyLinkMedtronicService.getInstance().announceProgress(((100 / 16) *
-                    // currentResponse.getFrameNumber() + 1));
-                    medtronicUtil.setCurrentCommand(
-                        MedtronicCommandType.GetHistoryData, pageNumber,
-                        currentResponse.frameNumber
+            aapsLogger.info(LTag.PUMPCOMM, "getPumpHistory: Page $pageNumber")
+            medtronicUtil.setCurrentCommand(MedtronicCommandType.GetHistoryData, pageNumber, null)
+            val pageAttempt = readHistoryPage(pageNumber, allowRadioWakeRecovery = pageNumber == 0)
+            val rawHistoryPage = pageAttempt.page
+            if (rawHistoryPage == null) {
+                val failure = pageAttempt.failure ?: PumpHistoryReadFailure.UnexpectedFirstResponse
+                if (canFinishAtHistoryPageBoundary(pageNumber, failure, pumpTotalResult.validEntries.isNotEmpty())) {
+                    aapsLogger.info(
+                        LTag.PUMPCOMM,
+                        "MedtronicHistory stage=end_of_history page=$pageNumber outcome=success validEntries=${pumpTotalResult.validEntries.size}"
                     )
-                    aapsLogger.info(LTag.PUMPCOMM, String.format(Locale.ENGLISH, "getPumpHistory: Got frame %d of Page %d", currentResponse.frameNumber, pageNumber))
-                    // Do we need to ask for the next frame?
-                    if (expectedFrameNum < 16) { // This number may not be correct for pumps other than 522/722
-                        expectedFrameNum++
-                    } else {
-                        done = true // successful completion
-                    }
-                } else {
-                    if (frameData.isEmpty()) {
-                        aapsLogger.error(LTag.PUMPCOMM, "null frame data, retrying")
-                    } else if (currentResponse.frameNumber != expectedFrameNum) {
-                        aapsLogger.warn(LTag.PUMPCOMM, String.format(Locale.ENGLISH, "Expected frame number %d, received %d (retrying)", expectedFrameNum, currentResponse.frameNumber))
-                    }
-                    failures++
-                    if (failures == 6) {
-                        aapsLogger.error(
-                            LTag.PUMPCOMM, String.format(
-                                Locale.ENGLISH, "getPumpHistory: 6 failures in attempting to download frame %d of page %d, giving up.",
-                                expectedFrameNum, pageNumber
-                            )
-                        )
-                        done = true // failure completion.
-                        doneWithError = true
-                    }
+                    pumpTotalResult.markEndReached()
+                    pumpTotalResult.markSuccessful()
+                    medtronicPumpStatus.pumpDeviceState = PumpDeviceState.Sleeping
+                    finishHistoryRead(null)
+                    return pumpTotalResult
                 }
-                if (!done) {
-                    // ask for next frame
-                    var nextMsg: PumpMessage? = null
-                    for (retries in 0 until MAX_COMMAND_TRIES) {
-                        try {
-                            nextMsg = sendAndListen(ackMsg)
-                            break
-                        } catch (_: RileyLinkCommunicationException) {
-                            aapsLogger.error(LTag.PUMPCOMM, String.format(Locale.ENGLISH, "Problem acknowledging frame response. (retry=%d)", retries))
-                        }
-                    }
-                    if (nextMsg != null)
-                        currentResponse = GetHistoryPageCarelinkMessageBody(nextMsg.messageBody!!.txData)
-                    else {
-                        aapsLogger.error(LTag.PUMPCOMM, "We couldn't acknowledge frame from pump, aborting operation.")
-                    }
-                }
-            }
-            if (rawHistoryPage.length != 1024) {
-                aapsLogger.warn(
-                    LTag.PUMPCOMM, "getPumpHistory: short page.  Expected length of 1024, found length of "
-                        + rawHistoryPage.length
-                )
-                doneWithError = true
-            }
-            if (!rawHistoryPage.isChecksumOK) {
-                aapsLogger.error(LTag.PUMPCOMM, "getPumpHistory: checksum is wrong")
-                doneWithError = true
-            }
-            if (doneWithError) {
                 medtronicPumpStatus.pumpDeviceState = PumpDeviceState.Sleeping
+                finishHistoryRead(failure)
                 return pumpTotalResult
             }
             rawHistoryPage.dumpToDebug()
             val medtronicHistoryEntries = medtronicPumpHistoryDecoder.processPageAndCreateRecords(rawHistoryPage)
             aapsLogger.debug(LTag.PUMPCOMM, String.format(Locale.ENGLISH, "getPumpHistory: Found %d history entries.", medtronicHistoryEntries.size))
+            if (medtronicHistoryEntries.isEmpty()) {
+                medtronicPumpStatus.pumpDeviceState = PumpDeviceState.Sleeping
+                if (rawHistoryPage.isEmpty) {
+                    pumpTotalResult.markEndReached()
+                    pumpTotalResult.markSuccessful()
+                    finishHistoryRead(null)
+                } else {
+                    aapsLogger.error(LTag.PUMPCOMM, "getPumpHistory: Non-empty page $pageNumber produced no decodable records.")
+                    finishHistoryRead(PumpHistoryReadFailure.Decode)
+                }
+                return pumpTotalResult
+            }
             pumpTotalResult.addHistoryEntries(medtronicHistoryEntries) //, pageNumber)
             aapsLogger.debug(LTag.PUMPCOMM, String.format(Locale.ENGLISH, "getPumpHistory: Search status: Search finished: %b", pumpTotalResult.isSearchFinished))
             if (pumpTotalResult.isSearchFinished) {
                 medtronicPumpStatus.pumpDeviceState = PumpDeviceState.Sleeping
+                pumpTotalResult.markSuccessful()
+                finishHistoryRead(null)
+                return pumpTotalResult
+            }
+            if (!pumpTotalResult.hasSearchTarget) {
+                medtronicPumpStatus.pumpDeviceState = PumpDeviceState.Sleeping
+                pumpTotalResult.markSuccessful()
+                finishHistoryRead(null)
                 return pumpTotalResult
             }
         }
         medtronicPumpStatus.pumpDeviceState = PumpDeviceState.Sleeping
+        aapsLogger.error(LTag.PUMPCOMM, "getPumpHistory: Target was not reached after $pageLimit pages.")
+        finishHistoryRead(PumpHistoryReadFailure.TargetNotReached)
         return pumpTotalResult
     }
 
@@ -450,19 +794,47 @@ class MedtronicCommunicationManager @Inject constructor(
     private inline fun <reified T> sendAndGetResponseWithCheck(
         commandType: MedtronicCommandType,
         bodyData: ByteArray? = null,
+        initialTimeoutMs: Int = DEFAULT_TIMEOUT,
         decode: (pumpType: PumpType, commandType: MedtronicCommandType, rawContent: ByteArray) -> T
     ): T? {
         aapsLogger.debug(LTag.PUMPCOMM, "getDataFromPump: $commandType")
-        for (retries in 0 until MAX_COMMAND_TRIES) {
+        var attemptsRemaining = MAX_COMMAND_TRIES
+        var attemptIndex = 0
+        var unexpectedResponseRetries = 0
+        while (attemptsRemaining > 0) {
+            attemptsRemaining--
             try {
-                val response = sendAndGetResponse(commandType, bodyData, DEFAULT_TIMEOUT + DEFAULT_TIMEOUT * retries)
-                val check = checkResponseContent(response, commandType.commandDescription, commandType.expectedLength)
+                val timeoutIndex = attemptIndex.coerceAtMost(MAX_COMMAND_TRIES - 1)
+                attemptIndex++
+                val response = sendAndGetResponse(commandType, bodyData, initialTimeoutMs + DEFAULT_TIMEOUT * timeoutIndex)
+                val unexpectedResponse = response.isValid() &&
+                    (!responseMatchesRequest(commandType, response.commandType) ||
+                        !responseAddressMatches(rileyLinkServiceData.pumpIDBytes, response.address))
+                val minimumLength = minimumPayloadLength(commandType, medtronicUtil.medtronicPumpModel)
+                val check = checkResponseContent(response, commandType, minimumLength)
                 if (check == null) {
 
-                    checkResponseRawContent(response.rawContent, commandType) { return@sendAndGetResponseWithCheck null }
+                    if (!hasResponseRawContent(response.rawContent, commandType)) {
+                        errorResponse = "${commandType.commandDescription}: Empty response content."
+                        continue
+                    }
+
+                    if (commandType === MedtronicCommandType.GetBatteryStatus && !isBatteryPayloadPlausible(response.rawContent)) {
+                        errorResponse = "${commandType.commandDescription}: Implausible battery response."
+                        aapsLogger.warn(LTag.PUMPCOMM, errorResponse!!)
+                        continue
+                    }
 
                     val dataResponse = decode(medtronicPumpStatus.pumpType, commandType, response.rawContent)
                     if (dataResponse != null) {
+                        if (commandType === MedtronicCommandType.GetRemainingInsulin &&
+                            dataResponse is Double &&
+                            !isReservoirValuePlausible(dataResponse, medtronicPumpStatus.reservoirFullUnits)
+                        ) {
+                            errorResponse = "${commandType.commandDescription}: Implausible reservoir value $dataResponse U."
+                            aapsLogger.warn(LTag.PUMPCOMM, errorResponse!!)
+                            continue
+                        }
                         errorResponse = null
                         aapsLogger.debug(LTag.PUMPCOMM, String.format(Locale.ENGLISH, "Converted response for %s is %s.", commandType.name, dataResponse))
                         return dataResponse
@@ -471,16 +843,23 @@ class MedtronicCommunicationManager @Inject constructor(
                     }
                 } else {
                     errorResponse = check
-                    // return null;
+                    if (unexpectedResponse && shouldGrantUnexpectedResponseRetry(unexpectedResponseRetries)) {
+                        unexpectedResponseRetries++
+                        attemptsRemaining++
+                        aapsLogger.info(
+                            LTag.PUMPCOMM,
+                            "${commandType.commandDescription}: Ignoring one delayed/unrelated response and granting a bounded replacement attempt."
+                        )
+                    }
                 }
             } catch (e: RileyLinkCommunicationException) {
-                aapsLogger.warn(LTag.PUMPCOMM, String.format(Locale.ENGLISH, "Error getting response from RileyLink (error=%s, retry=%d)", e.message, retries + 1))
+                aapsLogger.warn(LTag.PUMPCOMM, String.format(Locale.ENGLISH, "Error getting response from RileyLink (error=%s, attempt=%d)", e.message, attemptIndex))
             }
         }
         return null
     }
 
-    private inline fun checkResponseRawContent(rawContent: ByteArray?, commandType: MedtronicCommandType, errorCase: () -> Unit) {
+    private fun hasResponseRawContent(rawContent: ByteArray?, commandType: MedtronicCommandType): Boolean {
         if (rawContent?.isEmpty() != false && commandType != MedtronicCommandType.PumpModel) {
             aapsLogger.warn(
                 LTag.PUMPCOMM, String.format(
@@ -488,15 +867,40 @@ class MedtronicCommunicationManager @Inject constructor(
                     commandType.name, rawContent == null, rawContent?.size ?: "-"
                 )
             )
-            errorCase.invoke()
+            return false
         } else {
             aapsLogger.debug(LTag.PUMPCOMM, "Raw response before convert: " + ByteUtil.shortHexString(rawContent))
+            return true
         }
     }
 
-    private fun checkResponseContent(response: PumpMessage, method: String, expectedLength: Int): String? {
+    private fun checkResponseContent(response: PumpMessage, requestedCommand: MedtronicCommandType, expectedLength: Int): String? {
+        val method = requestedCommand.commandDescription
         if (!response.isValid()) {
             val responseData = String.format("%s: Invalid response.", method)
+            aapsLogger.warn(LTag.PUMPCOMM, responseData)
+            return responseData
+        }
+        if (!responseMatchesRequest(requestedCommand, response.commandType)) {
+            val responseData = String.format(
+                Locale.ENGLISH,
+                "%s: Response command mismatch [expected=%s (0x%02X), received=%s].",
+                method,
+                requestedCommand.name,
+                ByteUtil.asUINT8(requestedCommand.commandCode),
+                response.commandType?.let { "${it.name} (0x${String.format(Locale.ENGLISH, "%02X", ByteUtil.asUINT8(it.commandCode))})" } ?: "null"
+            )
+            aapsLogger.warn(LTag.PUMPCOMM, responseData)
+            return responseData
+        }
+        if (!responseAddressMatches(rileyLinkServiceData.pumpIDBytes, response.address)) {
+            val responseData = String.format(
+                Locale.ENGLISH,
+                "%s: Response pump address mismatch [expected=%s, received=%s].",
+                method,
+                ByteUtil.shortHexString(rileyLinkServiceData.pumpIDBytes),
+                ByteUtil.shortHexString(response.address)
+            )
             aapsLogger.warn(LTag.PUMPCOMM, responseData)
             return responseData
         }
@@ -551,7 +955,7 @@ class MedtronicCommunicationManager @Inject constructor(
 
 //                aapsLogger.debug(LTag.PUMPCOMM,"1st Response: " + HexDump.toHexStringDisplayable(response.getRawContent()));
 //                aapsLogger.debug(LTag.PUMPCOMM,"1st Response: " + HexDump.toHexStringDisplayable(response.getMessageBody().getTxData()));
-                val check = checkResponseContent(response, commandType.commandDescription, 1)
+                val check = checkResponseContent(response, commandType, 1)
                 var data: ByteArray = byteArrayOf()
                 if (check == null) {
                     data = response.rawContentOfFrame
@@ -562,7 +966,7 @@ class MedtronicCommunicationManager @Inject constructor(
 //                        aapsLogger.debug(LTag.PUMPCOMM,"{} Response: {}", runs, HexDump.toHexStringDisplayable(response2.getRawContent()));
 //                        aapsLogger.debug(LTag.PUMPCOMM,"{} Response: {}", runs,
 //                            HexDump.toHexStringDisplayable(response2.getMessageBody().getTxData()));
-                        val check2 = checkResponseContent(response, commandType.commandDescription, 1)
+                        val check2 = checkResponseContent(response, commandType, 1)
                         if (check2 == null) {
                             data = ByteUtil.concat(data, response.rawContentOfFrame)
                         } else {
@@ -577,7 +981,7 @@ class MedtronicCommunicationManager @Inject constructor(
                 aapsLogger.debug(LTag.PUMPCOMM, "End Response: {}", ByteUtil.getHex(data))
 
                 val basalProfile: BasalProfile? = medtronicConverter.decodeBasalProfile(medtronicPumpPlugin.pumpDescription.pumpType, data)
-                // checkResponseRawContent(data, commandType) {
+                // hasResponseRawContent(data, commandType) {
                 //     basalProfile = medtronicConverter.decodeBasalProfile(medtronicPumpPlugin.pumpDescription.pumpType, data)
                 // }
 
@@ -627,7 +1031,12 @@ class MedtronicCommunicationManager @Inject constructor(
     }
 
     fun getTemporaryBasal(): TempBasalPair? {
-        return sendAndGetResponseWithCheck(MedtronicCommandType.ReadTemporaryBasal) { _, _, rawContent ->
+        // This read is also the safe reachability check before a TBR write. Give the
+        // first attempt enough time to wake a 712 instead of issuing a separate PumpModel probe.
+        return sendAndGetResponseWithCheck(
+            MedtronicCommandType.ReadTemporaryBasal,
+            initialTimeoutMs = TREATMENT_READ_INITIAL_TIMEOUT_MS
+        ) { _, _, rawContent ->
             if (rawContent.size >= 5) TempBasalPair(aapsLogger, rawContent)
             else {
                 aapsLogger.debug(LTag.PUMPBTCOMM, "Received invalid TempBasal response" + ByteUtil.getHex(rawContent))
@@ -642,10 +1051,87 @@ class MedtronicCommunicationManager @Inject constructor(
         }
     }
 
-    fun setBolus(units: Double): Boolean {
+    internal fun setBolus(
+        units: Double,
+        callbacks: MedtronicBolusCommandCallbacks = MedtronicBolusCommandCallbacks(
+            isCancelled = { false },
+            beginPayloadSend = { true }
+        )
+    ): MedtronicBolusCommandOutcome {
         aapsLogger.info(LTag.PUMPCOMM, "setBolus: $units")
-        return setCommand(MedtronicCommandType.SetBolus, medtronicUtil.getBolusStrokes(units))
+        val commandType = MedtronicCommandType.SetBolus
+        val shortMessage = makePumpMessage(commandType, CarelinkShortMessageBody(byteArrayOf(0)))
+        val doseMessage = makePumpMessage(commandType, CarelinkLongMessageBody(medtronicUtil.getBolusStrokes(units)))
+
+        if (callbacks.isCancelled()) return MedtronicBolusCommandOutcome.CANCELLED_BEFORE_PAYLOAD
+        if (!hasRecentVerifiedCommunication()) {
+            val wakeDeadline = SystemClock.elapsedRealtime() + 15_000L
+            if (!isDeviceReachable(callbacks.isCancelled, { wakeDeadline - SystemClock.elapsedRealtime() })) {
+                return if (callbacks.isCancelled()) MedtronicBolusCommandOutcome.CANCELLED_BEFORE_PAYLOAD
+                else MedtronicBolusCommandOutcome.ATTENTION_FAILED
+            }
+        }
+
+        for (attempt in 1..MAX_COMMAND_TRIES) {
+            if (callbacks.isCancelled()) return MedtronicBolusCommandOutcome.CANCELLED_BEFORE_PAYLOAD
+            val attentionStartedAt = SystemClock.elapsedRealtime()
+            val attentionResponse = try {
+                sendAndListen(shortMessage)
+            } catch (exception: RileyLinkCommunicationException) {
+                aapsLogger.warn(
+                    LTag.PUMPCOMM,
+                    "MedtronicBolusTiming stage=attention attempt=$attempt elapsedMs=${SystemClock.elapsedRealtime() - attentionStartedAt} outcome=timeout error=${exception.message}"
+                )
+                continue
+            }
+            if (!isAcknowledgementFromConfiguredPump(attentionResponse)) {
+                aapsLogger.warn(
+                    LTag.PUMPCOMM,
+                    "MedtronicBolusTiming stage=attention attempt=$attempt elapsedMs=${SystemClock.elapsedRealtime() - attentionStartedAt} outcome=rejected response=${attentionResponse.commandType}"
+                )
+                continue
+            }
+            aapsLogger.info(
+                LTag.PUMPCOMM,
+                "MedtronicBolusTiming stage=attention attempt=$attempt elapsedMs=${SystemClock.elapsedRealtime() - attentionStartedAt} outcome=ack"
+            )
+
+            // The attention packet contains no dose. This callback atomically closes the
+            // cancellation window immediately before the only dose-payload transmission.
+            if (!callbacks.beginPayloadSend()) return MedtronicBolusCommandOutcome.CANCELLED_BEFORE_PAYLOAD
+
+            val payloadStartedAt = SystemClock.elapsedRealtime()
+            val payloadResponse = try {
+                sendAndListen(doseMessage)
+            } catch (exception: RileyLinkCommunicationException) {
+                aapsLogger.warn(
+                    LTag.PUMPCOMM,
+                    "MedtronicBolusTiming stage=dose_payload elapsedMs=${SystemClock.elapsedRealtime() - payloadStartedAt} outcome=ack_missing error=${exception.message}"
+                )
+                return MedtronicBolusCommandOutcome.PAYLOAD_SENT_ACK_MISSING
+            }
+            return if (isAcknowledgementFromConfiguredPump(payloadResponse)) {
+                aapsLogger.info(
+                    LTag.PUMPCOMM,
+                    "MedtronicBolusTiming stage=dose_payload elapsedMs=${SystemClock.elapsedRealtime() - payloadStartedAt} outcome=ack"
+                )
+                MedtronicBolusCommandOutcome.ACKNOWLEDGED
+            } else {
+                aapsLogger.warn(
+                    LTag.PUMPCOMM,
+                    "MedtronicBolusTiming stage=dose_payload elapsedMs=${SystemClock.elapsedRealtime() - payloadStartedAt} outcome=ack_missing response=${payloadResponse.commandType}"
+                )
+                MedtronicBolusCommandOutcome.PAYLOAD_SENT_ACK_MISSING
+            }
+        }
+        return if (callbacks.isCancelled()) MedtronicBolusCommandOutcome.CANCELLED_BEFORE_PAYLOAD
+        else MedtronicBolusCommandOutcome.ATTENTION_FAILED
     }
+
+    private fun isAcknowledgementFromConfiguredPump(response: PumpMessage): Boolean =
+        response.isValid() &&
+            response.commandType === MedtronicCommandType.CommandACK &&
+            responseAddressMatches(rileyLinkServiceData.pumpIDBytes, response.address)
 
     fun setTemporaryBasal(tbr: TempBasalPair): Boolean {
         aapsLogger.info(LTag.PUMPCOMM, "setTBR: " + tbr.description)
@@ -685,28 +1171,67 @@ class MedtronicCommunicationManager @Inject constructor(
     }
 
     private fun setCommand(commandType: MedtronicCommandType, body: ByteArray): Boolean {
-        for (retries in 0..MAX_COMMAND_TRIES) {
-            try {
-                if (doWakeUpBeforeCommand) wakeUp(false)
-                if (debugSetCommands) aapsLogger.debug(
-                    LTag.PUMPCOMM, String.format(
-                        Locale.ENGLISH, "%s: Body - %s", commandType.commandDescription,
-                        ByteUtil.getHex(body)
-                    )
+        val attentionMessage = makePumpMessage(commandType, CarelinkShortMessageBody(byteArrayOf(0)))
+        val payloadMessage = makePumpMessage(commandType, CarelinkLongMessageBody(body))
+        if (debugSetCommands) {
+            aapsLogger.debug(
+                LTag.PUMPCOMM,
+                String.format(Locale.ENGLISH, "%s: Body - %s", commandType.commandDescription, ByteUtil.getHex(body))
+            )
+        }
+        if (!ensureFreshTreatmentPumpConnection(commandType)) return false
+        for (attempt in 1..MAX_COMMAND_TRIES) {
+            if (doWakeUpBeforeCommand) wakeUp(false)
+            val attentionResponse = try {
+                sendAndListen(attentionMessage)
+            } catch (exception: RileyLinkCommunicationException) {
+                aapsLogger.warn(
+                    LTag.PUMPCOMM,
+                    "${commandType.name}: attention failed before payload [attempt=$attempt, error=${exception.message}]"
                 )
-                val msg = makePumpMessage(commandType, CarelinkLongMessageBody(body))
-                val pumpMessage = runCommandWithArgs(msg)
-                if (debugSetCommands) aapsLogger.debug(LTag.PUMPCOMM, String.format(Locale.ENGLISH, "%s: %s", commandType.commandDescription, pumpMessage.responseContent))
-                if (pumpMessage.commandType === MedtronicCommandType.CommandACK) {
-                    return true
-                } else {
-                    aapsLogger.warn(LTag.PUMPCOMM, "We received non-ACK response from pump: " + pumpMessage.responseContent)
+                continue
+            }
+            if (!isAcknowledgementFromConfiguredPump(attentionResponse)) {
+                aapsLogger.warn(
+                    LTag.PUMPCOMM,
+                    "${commandType.name}: attention rejected before payload [attempt=$attempt, response=${attentionResponse.commandType}]"
+                )
+                continue
+            }
+
+            // From this point the payload may reach the pump. Never resend it merely because
+            // its final ACK is missing; callers that require certainty perform a read-back.
+            val payloadResponse = try {
+                sendAndListen(payloadMessage)
+            } catch (exception: RileyLinkCommunicationException) {
+                aapsLogger.warn(LTag.PUMPCOMM, "${commandType.name}: payload sent but ACK missing [error=${exception.message}]")
+                return false
+            }
+            return isAcknowledgementFromConfiguredPump(payloadResponse).also { acknowledged ->
+                if (!acknowledged) {
+                    aapsLogger.warn(
+                        LTag.PUMPCOMM,
+                        "${commandType.name}: payload sent but response was not a valid ACK [response=${payloadResponse.commandType}]"
+                    )
                 }
-            } catch (e: RileyLinkCommunicationException) {
-                aapsLogger.warn(LTag.PUMPCOMM, String.format(Locale.ENGLISH, "Error getting response from RileyLink (error=%s, retry=%d)", e.message, retries + 1))
             }
         }
         return false
+    }
+
+    /**
+     * Defense in depth for callers that reach the communication layer without the plugin's
+     * mandatory treatment preflight.  The normal path has just completed a real PumpModel probe,
+     * so its verified connection is safely reused only inside this short hand-off window.
+     */
+    private fun ensureFreshTreatmentPumpConnection(commandType: MedtronicCommandType): Boolean {
+        if (hasRecentVerifiedCommunication()) return true
+        val reachable = isDeviceReachable()
+        aapsLogger.info(
+            LTag.PUMPCOMM,
+            "MedtronicTreatmentWriteGuard command=${commandType.name} outcome=${if (reachable) "pump_awake_and_verified" else "pump_unreachable"}"
+        )
+        return reachable
     }
 
     fun cancelTBR(): Boolean {
@@ -721,28 +1246,20 @@ class MedtronicCommunicationManager @Inject constructor(
 
     fun setBasalProfile(basalProfile: BasalProfile): Boolean {
         val basalProfileFrames = medtronicUtil.getBasalProfileFrames(basalProfile.rawData)
-        for (retries in 0..MAX_COMMAND_TRIES) {
-            var responseMessage: PumpMessage? = null
-            try {
-                responseMessage = runCommandWithFrames(
-                    MedtronicCommandType.SetBasalProfileSTD,
-                    basalProfileFrames
-                )
-                if (responseMessage!!.commandType === MedtronicCommandType.CommandACK) return true
-            } catch (e: RileyLinkCommunicationException) {
-                aapsLogger.warn(LTag.PUMPCOMM, String.format(Locale.ENGLISH, "Error getting response from RileyLink (error=%s, retry=%d)", e.message, retries + 1))
-            }
-            if (responseMessage != null) aapsLogger.warn(
-                LTag.PUMPCOMM,
-                String.format(
-                    Locale.ENGLISH,
-                    "Set Basal Profile: Invalid response: commandType=%s,rawData=%s",
-                    responseMessage.commandType,
-                    ByteUtil.shortHexString(responseMessage.rawContent)
-                )
-            ) else aapsLogger.warn(
-                LTag.PUMPCOMM, "Set Basal Profile: Null response."
+        for (attempt in 1..MAX_COMMAND_TRIES) {
+            val writeAttempt = runCommandWithFrames(
+                MedtronicCommandType.SetBasalProfileSTD,
+                basalProfileFrames
             )
+            if (writeAttempt.acknowledged) return true
+            if (writeAttempt.payloadStarted) {
+                aapsLogger.warn(
+                    LTag.PUMPCOMM,
+                    "Set Basal Profile: write state is uncertain after profile data started; not resending frames automatically."
+                )
+                return false
+            }
+            aapsLogger.warn(LTag.PUMPCOMM, "Set Basal Profile: attention failed before data [attempt=$attempt].")
         }
         return false
     }

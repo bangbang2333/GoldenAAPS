@@ -13,6 +13,8 @@ import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.logging.UserEntryLogger
 import app.aaps.core.interfaces.pump.BolusProgressData
+import app.aaps.core.interfaces.pump.BolusPreparation
+import app.aaps.core.interfaces.plugin.ActivePlugin
 import app.aaps.core.interfaces.queue.CommandQueue
 import app.aaps.core.interfaces.resources.ResourceHelper
 import app.aaps.core.interfaces.rx.AapsSchedulers
@@ -33,6 +35,7 @@ class BolusProgressDialog : DaggerDialogFragment() {
     @Inject lateinit var aapsLogger: AAPSLogger
     @Inject lateinit var rxBus: RxBus
     @Inject lateinit var rh: ResourceHelper
+    @Inject lateinit var activePlugin: ActivePlugin
     @Inject lateinit var commandQueue: CommandQueue
     @Inject lateinit var aapsSchedulers: AapsSchedulers
     @Inject lateinit var uel: UserEntryLogger
@@ -40,6 +43,8 @@ class BolusProgressDialog : DaggerDialogFragment() {
     private val disposable = CompositeDisposable()
 
     private var running = true
+    private var progressId = -1L
+    private var sessionScoped = false
     private var helpActivity: TranslatedDaggerAppCompatActivity? = null
 
     fun setHelperActivity(activity: TranslatedDaggerAppCompatActivity): BolusProgressDialog {
@@ -65,6 +70,8 @@ class BolusProgressDialog : DaggerDialogFragment() {
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        progressId = savedInstanceState?.getLong("progressId") ?: BolusProgressData.id
+        sessionScoped = savedInstanceState?.getBoolean("sessionScoped") ?: BolusProgressData.sessionScoped
         binding.title.text = rh.gs(app.aaps.core.ui.R.string.goingtodeliver, BolusProgressData.insulin)
         binding.stop.setOnClickListener {
             aapsLogger.debug(LTag.UI, "Stop bolus delivery button pressed")
@@ -80,36 +87,47 @@ class BolusProgressDialog : DaggerDialogFragment() {
         BolusProgressData.stopPressed = false
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putLong("progressId", progressId)
+        outState.putBoolean("sessionScoped", sessionScoped)
+    }
+
     override fun onStart() {
         super.onStart()
         dialog?.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 
+    private fun driverProgressActive(): Boolean = sessionScoped &&
+        (activePlugin.activePump as? BolusPreparation)?.isBolusProgressActive(progressId) == true
+
     override fun onResume() {
         super.onResume()
         aapsLogger.debug(LTag.UI, "onResume")
-        if (!commandQueue.bolusInQueue())
-            BolusProgressData.bolusEnded = true
+        if (!commandQueue.bolusInQueue() && !driverProgressActive())
+            BolusProgressData.markEnded(progressId, sessionScoped)
 
-        if (BolusProgressData.bolusEnded) dismiss()
+        if (!BolusProgressData.acceptsCompletion(progressId, sessionScoped) || BolusProgressData.bolusEnded) dismiss()
         else running = true
 
         disposable += rxBus
             .toObservable(EventPumpStatusChanged::class.java)
             .observeOn(aapsSchedulers.main)
-            .subscribe { binding.status.text = it.getStatus(requireContext()) }
+            .subscribe { if (!driverProgressActive()) binding.status.text = it.getStatus(requireContext()) }
         disposable += rxBus
             .toObservable(EventDismissBolusProgressIfRunning::class.java)
             .observeOn(aapsSchedulers.main)
             .subscribe {
                 aapsLogger.debug(LTag.PUMP, "Running id $id. Close request id  ${it.id}")
-                if (it.id == null || it.id == BolusProgressData.id)
+                if (it.id == null || it.id == (if (sessionScoped) progressId else BolusProgressData.id))
                     if (running) dismiss()
             }
         disposable += rxBus
             .toObservable(EventOverviewBolusProgress::class.java)
             .observeOn(aapsSchedulers.main)
             .subscribe {
+                if (!BolusProgressData.acceptsCompletion(progressId, sessionScoped)) return@subscribe
+                if (sessionScoped && it.id != null && it.id != progressId) return@subscribe
                 aapsLogger.debug(LTag.UI, "Status: ${BolusProgressData.status} Percent: ${BolusProgressData.percent}")
                 binding.status.text = BolusProgressData.status
                 binding.progressbar.progress = BolusProgressData.percent
@@ -124,6 +142,8 @@ class BolusProgressDialog : DaggerDialogFragment() {
             .subscribe {
                 aapsLogger.debug(LTag.UI, "StopDeliveryButton enabled=${it.isEnabled}")
                 binding.stop.isEnabled = it.isEnabled
+                binding.stop.visibility = if (it.isVisible) View.VISIBLE else View.GONE
+                it.buttonText?.let { text -> binding.stop.text = text }
             }
     }
 
@@ -134,7 +154,7 @@ class BolusProgressDialog : DaggerDialogFragment() {
         } catch (e: IllegalStateException) {
             // dialog not running yet. onResume will try again. Set bolusEnded to make extra
             // sure onResume will catch this
-            BolusProgressData.bolusEnded = true
+            BolusProgressData.markEnded(progressId, sessionScoped)
             aapsLogger.error("Unhandled exception", e)
         }
         // Reset stop button
@@ -159,9 +179,9 @@ class BolusProgressDialog : DaggerDialogFragment() {
         aapsLogger.debug(LTag.UI, "scheduleDismiss")
         Thread {
             SystemClock.sleep(5000)
-            BolusProgressData.bolusEnded = true
+            if (!BolusProgressData.markEnded(progressId, sessionScoped)) return@Thread
             activity?.runOnUiThread {
-                if (running) {
+                if (running && BolusProgressData.acceptsCompletion(progressId, sessionScoped)) {
                     aapsLogger.debug(LTag.UI, "executing")
                     try {
                         dismiss()

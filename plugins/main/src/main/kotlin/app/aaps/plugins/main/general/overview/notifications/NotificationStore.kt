@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.media.AudioManager
 import android.media.RingtoneManager
 import android.view.LayoutInflater
@@ -69,15 +70,28 @@ class NotificationStore @Inject constructor(
             }
         }
         store.add(n)
-        if (preferences.get(BooleanKey.AlertUrgentAsAndroidNotification) && n !is NotificationWithAction)
-            raiseSystemNotification(n)
-        if (n.soundId != null && n.soundId != 0) uiInteraction.startAlarm(n.soundId!!, n.text)
+        deliverNotificationSideEffects(n) { raiseSystemNotification(n) }
         Collections.sort(store, NotificationComparator())
         return true
     }
 
+    internal fun deliverNotificationSideEffects(n: Notification, systemNotificationAction: () -> Unit) {
+        if (preferences.get(BooleanKey.AlertUrgentAsAndroidNotification) && n !is NotificationWithAction) {
+            runCatching(systemNotificationAction)
+                .onFailure { aapsLogger.error(LTag.NOTIFICATION, "Unable to raise Android system notification; keeping AAPS notification active", it) }
+        }
+        if (n.soundId != null && n.soundId != 0) {
+            runCatching { uiInteraction.startAlarm(n.soundId!!, n.text) }
+                .onFailure { aapsLogger.error(LTag.NOTIFICATION, "Unable to start notification alarm; keeping AAPS notification active", it) }
+        }
+    }
+
     @Synchronized
     fun remove(id: Int): Boolean {
+        // AAPS notifications can also be mirrored into Android's notification shade.
+        // Cancel that copy even if the in-memory entry is already gone (for example after
+        // reconciliation or a process restart left a stale system notification behind).
+        cancelSystemNotification(id)
         for (i in store.indices) {
             if (store[i].id == id) {
                 if (store[i].soundId != null) uiInteraction.stopAlarm("Removed " + store[i].text)
@@ -87,6 +101,12 @@ class NotificationStore @Inject constructor(
             }
         }
         return false
+    }
+
+    private fun cancelSystemNotification(id: Int) {
+        runCatching {
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(id)
+        }.onFailure { aapsLogger.error(LTag.NOTIFICATION, "Unable to cancel Android system notification id=$id", it) }
     }
 
     @Synchronized
@@ -112,17 +132,17 @@ class NotificationStore @Inject constructor(
 
     private fun raiseSystemNotification(n: Notification) {
         val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val largeIcon = rh.decodeResource(iconsProvider.getIcon())
+        val largeIcon = decodeLargeIcon()
         val smallIcon = iconsProvider.getNotificationIcon()
         val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
         val notificationBuilder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(smallIcon)
-            .setLargeIcon(largeIcon)
             .setContentText(n.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(n.text))
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setDeleteIntent(deleteIntent(n.id))
             .setContentIntent(notificationHolder.openAppIntent(context))
+        if (largeIcon != null) notificationBuilder.setLargeIcon(largeIcon)
         if (n.level == Notification.URGENT) {
             notificationBuilder.setVibrate(longArrayOf(1000, 1000, 1000, 1000))
                 .setContentTitle(rh.gs(app.aaps.core.ui.R.string.urgent_alarm))
@@ -133,6 +153,11 @@ class NotificationStore @Inject constructor(
         }
         mgr.notify(n.id, notificationBuilder.build())
     }
+
+    internal fun decodeLargeIcon(): Bitmap? =
+        runCatching { rh.decodeResource(iconsProvider.getIcon()) }
+            .onFailure { aapsLogger.error(LTag.NOTIFICATION, "Unable to decode notification large icon; continuing without it", it) }
+            .getOrNull()
 
     private fun deleteIntent(id: Int): PendingIntent {
         val intent = Intent(DismissNotificationReceiver.ACTION).putExtra("alertID", id)

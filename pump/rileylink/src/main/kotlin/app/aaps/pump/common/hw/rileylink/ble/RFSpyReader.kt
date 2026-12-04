@@ -25,6 +25,7 @@ class RFSpyReader internal constructor(private val aapsLogger: AAPSLogger, priva
     private var acquireCount = 0
     private var releaseCount = 0
     private var stopAtNull = true
+    @Volatile private var pollingThread: Thread? = null
     fun setRileyLinkEncodingType(encodingType: RileyLinkEncodingType) {
         aapsLogger.debug("setRileyLinkEncodingType: $encodingType")
         stopAtNull = !(encodingType == RileyLinkEncodingType.Manchester || encodingType == RileyLinkEncodingType.FourByteSixByteRileyLink)
@@ -34,6 +35,8 @@ class RFSpyReader internal constructor(private val aapsLogger: AAPSLogger, priva
     fun poll(timeoutMs: Int): ByteArray? {
         aapsLogger.debug(LTag.PUMPBTCOMM, "${ThreadUtil.sig()}Entering poll at t==${SystemClock.uptimeMillis()}, timeout is $timeoutMs mDataQueue size is ${mDataQueue.size}")
         if (mDataQueue.isEmpty() || timeoutMs == 0) { //0 timeout is used for drain queue in RFSpy.writeToDataRaw before sending new command
+            val currentThread = Thread.currentThread()
+            if (timeoutMs > 0) pollingThread = currentThread
             try {
                 // block until timeout or data available.
                 // returns null if timeout.
@@ -45,9 +48,16 @@ class RFSpyReader internal constructor(private val aapsLogger: AAPSLogger, priva
                 return dataFromQueue
             } catch (_: InterruptedException) {
                 aapsLogger.error(LTag.PUMPBTCOMM, "poll: Interrupted waiting for data")
+            } finally {
+                if (pollingThread === currentThread) pollingThread = null
             }
         }
         return null
+    }
+
+    /** Stop a response wait as soon as its GATT connection is no longer valid. */
+    fun interruptPendingPoll() {
+        pollingThread?.interrupt()
     }
 
     // Call this from the "response count" notification handler.

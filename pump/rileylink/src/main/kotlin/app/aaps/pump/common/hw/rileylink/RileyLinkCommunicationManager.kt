@@ -77,9 +77,18 @@ abstract class RileyLinkCommunicationManager<T : RLMessage>(
         )
 
         val radioResponse = rfSpyResponse?.getRadioResponse() ?: throw RileyLinkCommunicationException(RileyLinkBLEError.Interrupted, null)
+        val radioValid = radioResponse.isValid()
         val response = createResponseMessage(radioResponse.getPayload())
+        val responseValid = response.isValid()
 
-        if (response.isValid()) {
+        if (!radioValid || !responseValid) {
+            aapsLogger.warn(
+                LTag.PUMPBTCOMM,
+                "RileyLinkRadioDiagnostic radioValid=$radioValid pumpMessageValid=$responseValid ${radioResponse.diagnosticSummary()}"
+            )
+        }
+
+        if (responseValid) {
             // Mark this as the last time we heard from the pump.
             rememberLastGoodDeviceCommunicationTime()
         } else {
@@ -91,7 +100,7 @@ abstract class RileyLinkCommunicationManager<T : RLMessage>(
             )
 
             if (rfSpyResponse.wasTimeout()) {
-                if (rileyLinkServiceData.targetDevice.tuneUpEnabled) {
+                if (shouldStartAutomaticTuneUp(rileyLinkServiceData.targetDevice.tuneUpEnabled, rileyLinkServiceData.isOrange)) {
                     timeoutCount++
 
                     val diff = System.currentTimeMillis() - getPumpDevice().lastConnectionTimeMillis
@@ -112,7 +121,7 @@ abstract class RileyLinkCommunicationManager<T : RLMessage>(
         }
 
         if (showPumpMessages) {
-            aapsLogger.info(LTag.PUMPBTCOMM, "Received:" + shortHexString(rfSpyResponse.getRadioResponse().getPayload()))
+            aapsLogger.info(LTag.PUMPBTCOMM, "Received:" + shortHexString(radioResponse.getPayload()))
         }
 
         return response
@@ -200,6 +209,12 @@ abstract class RileyLinkCommunicationManager<T : RLMessage>(
      * @return
      */
     abstract fun tryToConnectToDevice(): Boolean
+
+    /**
+     * Startup may use a device-specific probe policy. The default deliberately preserves the
+     * existing connection behavior for every RileyLink pump implementation.
+     */
+    open fun tryToConnectToDeviceAtStartup(): Boolean = tryToConnectToDevice()
 
     private fun scanForDevice(frequencies: DoubleArray): Double {
         aapsLogger.info(LTag.PUMPBTCOMM, String.format(Locale.ENGLISH, "Scanning for receiver (%s)", receiverDeviceID))

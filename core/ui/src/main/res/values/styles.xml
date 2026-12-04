@@ -422,7 +422,13 @@
     </style>
 
     <!-- The launcher theme. It sets the main window background to the launch_screen drawable -->
-    <style name="AppTheme.Launcher" parent="AppTheme.NoActionBar"></style>
+    <style name="AppTheme.Launcher" parent="AppTheme.NoActionBar">
+        <!-- This customized build starts in dark mode by default. Keep the system-created
+             cold-start window dark so it does not flash white before app preferences load. -->
+        <item name="android:windowBackground">@color/black</item>
+        <item name="android:navigationBarColor">@color/black</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
 
     <style name="section_header_label">
         <item name="android:layout_width">match_parent</item>

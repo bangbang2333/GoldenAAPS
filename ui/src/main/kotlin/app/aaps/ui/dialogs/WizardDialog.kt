@@ -1,6 +1,7 @@
 package app.aaps.ui.dialogs
 
 import android.annotation.SuppressLint
+import app.aaps.core.interfaces.pump.BolusPreparation
 import android.content.Context
 import android.os.Bundle
 import android.os.Handler
@@ -92,6 +93,7 @@ class WizardDialog : DaggerDialogFragment() {
     private var okClicked: Boolean = false // one shot guards
     private var disposable: CompositeDisposable = CompositeDisposable()
     private var bolusStep = 0.0
+    private var bolusPreparation: AutoCloseable? = null
     private var _binding: DialogWizardBinding? = null
 
     // This property is only valid between onCreateView and onDestroyView.
@@ -148,6 +150,7 @@ class WizardDialog : DaggerDialogFragment() {
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        bolusPreparation = (activePlugin.activePump as? BolusPreparation)?.prepareForBolus()
         loadCheckedStates()
         processCobCheckBox()
         val useSuperBolus = preferences.get(BooleanKey.OverviewUseSuperBolus)
@@ -216,17 +219,16 @@ class WizardDialog : DaggerDialogFragment() {
         binding.percentUsed.visibility = (calculatedPercentage != 100 || usePercentage).toVisibility()
         // ok button
         binding.okcancel.ok.setOnClickListener {
-            if (okClicked) {
-                aapsLogger.debug(LTag.UI, "guarding: ok already clicked")
-            } else {
-                okClicked = true
+            if (okClicked) return@setOnClickListener
+            val host = activity ?: return@setOnClickListener
+            fun calculate(): BolusWizard? {
+                wizard = null // A missing profile or invalid input must discard the old preview.
                 calculateInsulin()
-                context?.let { context ->
-                    wizard?.confirmAndExecute(context)
-                }
-                aapsLogger.debug(LTag.APS, "Dialog ok pressed: ${this.javaClass.simpleName}")
+                return wizard
             }
-            dismiss()
+            val preview = calculate() ?: return@setOnClickListener
+            okClicked = preview.prepareAndConfirm(host, calculate = ::calculate)
+            if (okClicked) dismiss()
         }
         binding.bgCheckboxIcon.setOnClickListener { binding.bgCheckbox.isChecked = !binding.bgCheckbox.isChecked }
         binding.ttCheckboxIcon.setOnClickListener { binding.ttCheckbox.isChecked = !binding.ttCheckbox.isChecked }
@@ -311,6 +313,8 @@ class WizardDialog : DaggerDialogFragment() {
     }
 
     override fun onDestroyView() {
+        bolusPreparation?.close()
+        bolusPreparation = null
         super.onDestroyView()
         _binding = null
     }

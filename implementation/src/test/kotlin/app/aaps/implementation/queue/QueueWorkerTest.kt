@@ -10,6 +10,9 @@ import app.aaps.core.interfaces.androidPermissions.AndroidPermission
 import app.aaps.core.interfaces.constraints.ConstraintsChecker
 import app.aaps.core.interfaces.db.PersistenceLayer
 import app.aaps.core.interfaces.pump.PumpSync
+import app.aaps.core.interfaces.pump.Pump
+import app.aaps.core.interfaces.pump.PumpQueueStatusProvider
+import app.aaps.core.interfaces.rx.events.EventPumpStatusChanged
 import app.aaps.core.interfaces.ui.UiInteraction
 import app.aaps.core.objects.constraints.ConstraintObject
 import app.aaps.implementation.queue.commands.CommandTempBasalAbsolute
@@ -20,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.mockito.ArgumentMatchers
 import org.mockito.Mock
+import org.mockito.Mockito
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.whenever
 import kotlin.test.assertIs
@@ -94,5 +98,25 @@ class QueueWorkerTest : TestBaseWithProfile() {
         val result = sut.doWorkAndLog()
         assertIs<ListenableWorker.Result.Success>(result)
         assertThat(commandQueue.size()).isEqualTo(0)
+    }
+
+    @Test
+    fun busyMedtronicExplanationReplacesMisleadingConnectionCounter() {
+        val pump = Mockito.mock(Pump::class.java, Mockito.withSettings().extraInterfaces(PumpQueueStatusProvider::class.java))
+        val status = pump as PumpQueueStatusProvider
+        for (message in listOf("等待本次输注结束", "上次输注结果待确认，请等待泵历史核对")) {
+            whenever(status.queueBusyStatus()).thenReturn(message)
+            val event = QueueWorker.busyStatusEvent(pump, 127)
+            assertThat(event.status).isEqualTo(EventPumpStatusChanged.Status.PERFORMING)
+            assertThat(event.getStatus(context)).isEqualTo(message)
+            assertThat(event.secondsElapsed).isEqualTo(0)
+        }
+    }
+
+    @Test
+    fun driversWithoutBusyStatusProviderKeepExistingQueueBehavior() {
+        val event = QueueWorker.busyStatusEvent(Mockito.mock(Pump::class.java), 127)
+        assertThat(event.status).isEqualTo(EventPumpStatusChanged.Status.CONNECTING)
+        assertThat(event.secondsElapsed).isEqualTo(127)
     }
 }

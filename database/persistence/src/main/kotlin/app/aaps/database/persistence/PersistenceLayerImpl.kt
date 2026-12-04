@@ -1220,13 +1220,13 @@ class PersistenceLayerImpl @Inject constructor(
             .doOnError { aapsLogger.error(LTag.DATABASE, "Error while syncing TemporaryBasal", it) }
             .map { result ->
                 val transactionResult = PersistenceLayer.TransactionResult<TB>()
-                result.inserted.forEach {
-                    aapsLogger.debug(LTag.DATABASE, "Inserted TemporaryBasal $it")
-                    transactionResult.inserted.add(it.fromDb())
-                }
                 result.updated.forEach {
                     aapsLogger.debug(LTag.DATABASE, "Updated TemporaryBasal ${it.first} New: ${it.second}")
                     transactionResult.updated.add(it.second.fromDb())
+                }
+                result.inserted.forEach {
+                    aapsLogger.debug(LTag.DATABASE, "Inserted TemporaryBasal $it")
+                    transactionResult.inserted.add(it.fromDb())
                 }
                 transactionResult
             }
@@ -1284,6 +1284,10 @@ class PersistenceLayerImpl @Inject constructor(
             .doOnError { aapsLogger.error(LTag.DATABASE, "Error while saving TemporaryBasal", it) }
             .map { result ->
                 val transactionResult = PersistenceLayer.TransactionResult<TB>()
+                result.updated.forEach {
+                    aapsLogger.debug(LTag.DATABASE, "Updated TemporaryBasal ${it.first} New: ${it.second}")
+                    transactionResult.updated.add(it.second.fromDb())
+                }
                 result.inserted.forEach {
                     aapsLogger.debug(LTag.DATABASE, "Inserted TemporaryBasal $it")
                     transactionResult.inserted.add(it.fromDb())

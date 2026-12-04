@@ -1,6 +1,7 @@
 package app.aaps.core.objects.wizard
 
 import android.annotation.SuppressLint
+import app.aaps.core.objects.extensions.reportBolusFailure
 import android.content.Context
 import android.text.Spanned
 import app.aaps.core.data.model.BCR
@@ -47,6 +48,8 @@ import app.aaps.core.objects.extensions.formatColor
 import app.aaps.core.objects.extensions.highValueToUnitsToString
 import app.aaps.core.objects.extensions.lowValueToUnitsToString
 import app.aaps.core.objects.extensions.round
+import androidx.fragment.app.FragmentActivity
+import app.aaps.core.ui.dialogs.BolusConfirmation
 import app.aaps.core.ui.dialogs.OKDialog
 import app.aaps.core.utils.HtmlHelper
 import app.aaps.core.utils.JsonHelper
@@ -387,7 +390,49 @@ class BolusWizard @Inject constructor(
         return HtmlHelper.fromHtml(actions.joinToString("<br/>"))
     }
 
-    fun confirmAndExecute(ctx: Context, quickWizardEntry: QuickWizardEntry? = null) {
+    /** Ordinary pump doses are recalculated with SMB paused. A super bolus retains its original compound workflow. */
+    fun prepareAndConfirm(
+        activity: FragmentActivity,
+        quickWizardEntry: QuickWizardEntry? = null,
+        calculate: () -> BolusWizard?,
+        canConfirm: (BolusWizard) -> Boolean = { true }
+    ): Boolean {
+        if (useSuperBolus) {
+            // Mode persistence and the zero temp basal precede this dose. A timed handover could expire
+            // after those actions have started, so use the original dialog and queue entry for this branch.
+            if (!canConfirm(this)) return false
+            confirmAndExecute(activity, quickWizardEntry, null)
+            return true
+        }
+        return BolusConfirmation.prepare(activity, commandQueue, insulinAfterConstraints) { confirmation ->
+            val final = if (confirmation.givesInsulin) calculate() ?: return@prepare else this
+            if (final.useSuperBolus) {
+                // A QuickWizard option or loop mode changed during recalculation. Start a fresh confirmation.
+                OKDialog.show(activity, rh.gs(app.aaps.core.ui.R.string.boluswizard), rh.gs(app.aaps.core.ui.R.string.bolus_confirmation_expired))
+                return@prepare
+            }
+            if (final.insulinAfterConstraints <= 0.0) confirmation.releaseForRecord()
+            if (canConfirm(final)) final.confirmAndExecute(activity, quickWizardEntry, confirmation)
+        }
+    }
+
+    private fun showDoseConfirmation(ctx: Context, confirmation: BolusConfirmation?, message: Spanned, submit: () -> Unit) {
+        val title = rh.gs(app.aaps.core.ui.R.string.boluswizard)
+        if (confirmation == null) {
+            check(useSuperBolus)
+            OKDialog.showConfirmation(ctx, title, message, Runnable(submit))
+        } else confirmation.showConfirmation(title, message, submit)
+    }
+
+    internal fun enqueueWizardDose(confirmation: BolusConfirmation?, info: DetailedBolusInfo, callback: Callback): Boolean {
+        if (useSuperBolus) {
+            check(confirmation == null)
+            return commandQueue.bolus(info, callback)
+        }
+        return checkNotNull(confirmation).enqueue(info, callback)
+    }
+
+    private fun confirmAndExecute(ctx: Context, quickWizardEntry: QuickWizardEntry?, confirmation: BolusConfirmation?) {
         if (calculatedTotalInsulin > 0.0 || carbs > 0.0) {
             if (accepted) {
                 aapsLogger.debug(LTag.UI, "guarding: already accepted")
@@ -398,22 +443,24 @@ class BolusWizard @Inject constructor(
                 automation.removeAutomationEventBolusReminder()
             if (carbs > 0.0)
                 automation.removeAutomationEventEatReminder()
-            if (preferences.get(BooleanKey.OverviewUseBolusAdvisor) && profileUtil.convertToMgdl(bg, profile.units) > 180 && carbs > 0 && carbTime >= 0)
-                OKDialog.showYesNoCancel(
-                    ctx, rh.gs(app.aaps.core.ui.R.string.bolus_advisor), rh.gs(app.aaps.core.ui.R.string.bolus_advisor_message),
-                    { bolusAdvisorProcessing(ctx) },
-                    { commonProcessing(ctx, quickWizardEntry) }
-                )
-            else
-                commonProcessing(ctx, quickWizardEntry)
+            if (preferences.get(BooleanKey.OverviewUseBolusAdvisor) && profileUtil.convertToMgdl(bg, profile.units) > 180 && carbs > 0 && carbTime >= 0) {
+                val title = rh.gs(app.aaps.core.ui.R.string.bolus_advisor)
+                val message = rh.gs(app.aaps.core.ui.R.string.bolus_advisor_message)
+                val yes = { bolusAdvisorProcessing(ctx, confirmation) }
+                val no = { commonProcessing(ctx, quickWizardEntry, confirmation) }
+                if (confirmation == null) {
+                    check(useSuperBolus)
+                    OKDialog.showYesNoCancel(ctx, title, message, Runnable(yes), Runnable(no))
+                } else confirmation.showAdvisorChoice(title, message, yes, no)
+            } else commonProcessing(ctx, quickWizardEntry, confirmation)
         } else {
             OKDialog.show(ctx, rh.gs(app.aaps.core.ui.R.string.boluswizard), rh.gs(app.aaps.core.ui.R.string.no_action_selected))
         }
     }
 
-    private fun bolusAdvisorProcessing(ctx: Context) {
+    private fun bolusAdvisorProcessing(ctx: Context, confirmation: BolusConfirmation?) {
         val confirmMessage = confirmMessageAfterConstraints(ctx, advisor = true)
-        OKDialog.showConfirmation(ctx, rh.gs(app.aaps.core.ui.R.string.boluswizard), confirmMessage, {
+        showDoseConfirmation(ctx, confirmation, confirmMessage, {
             DetailedBolusInfo().apply {
                 eventType = TE.Type.CORRECTION_BOLUS
                 insulin = insulinAfterConstraints
@@ -434,10 +481,10 @@ class BolusWizard @Inject constructor(
                     )
                 )
                 if (insulin > 0) {
-                    commandQueue.bolus(this, object : Callback() {
+                    enqueueWizardDose(confirmation, this, object : Callback() {
                         override fun run() {
                             if (!result.success) {
-                                uiInteraction.runAlarm(result.comment, rh.gs(app.aaps.core.ui.R.string.treatmentdeliveryerror), app.aaps.core.ui.R.raw.boluserror)
+                                uiInteraction.reportBolusFailure(result, rh, ctx)
                             } else
                                 automation.scheduleAutomationEventEatReminder()
                         }
@@ -471,13 +518,14 @@ class BolusWizard @Inject constructor(
     }
 
     @SuppressLint("CheckResult")
-    private fun commonProcessing(ctx: Context, quickWizardEntry: QuickWizardEntry? = null) {
+    private fun commonProcessing(ctx: Context, quickWizardEntry: QuickWizardEntry?, confirmation: BolusConfirmation?) {
         val profile = profileFunction.getProfile() ?: return
         val pump = activePlugin.activePump
         val now = dateUtil.now()
 
         val confirmMessage = confirmMessageAfterConstraints(ctx, advisor = false, quickWizardEntry)
-        OKDialog.showConfirmation(ctx, rh.gs(app.aaps.core.ui.R.string.boluswizard), confirmMessage, {
+        showDoseConfirmation(ctx, confirmation, confirmMessage, {
+            var acceptedByQueue = true
             if (insulinAfterConstraints > 0 || carbs > 0) {
                 if (useSuperBolus) {
                     if (loop.allowedNextModes().contains(RM.Mode.SUPER_BOLUS)) {
@@ -536,20 +584,20 @@ class BolusWizard @Inject constructor(
                                 ValueWithUnit.Minute(carbTime).takeIf { carbTime != 0 }
                             )
                         )
-                        commandQueue.bolus(this, object : Callback() {
+                        acceptedByQueue = enqueueWizardDose(confirmation, this, object : Callback() {
                             override fun run() {
                                 if (!result.success) {
-                                    uiInteraction.runAlarm(result.comment, rh.gs(app.aaps.core.ui.R.string.treatmentdeliveryerror), app.aaps.core.ui.R.raw.boluserror)
+                                    uiInteraction.reportBolusFailure(result, rh, ctx)
                                 } else if (useAlarm && carbs > 0 && carbTime > 0) {
                                     automation.scheduleTimeToEatReminder(T.mins(carbTime.toLong()).secs().toInt())
                                 }
                             }
                         })
                     }
-                    bolusCalculatorResult?.let { persistenceLayer.insertOrUpdateBolusCalculatorResult(it).blockingGet() }
+                    if (useSuperBolus || acceptedByQueue) bolusCalculatorResult?.let { persistenceLayer.insertOrUpdateBolusCalculatorResult(it).blockingGet() }
                 }
             }
-            if (quickWizardEntry != null) {
+            if ((useSuperBolus || acceptedByQueue) && quickWizardEntry != null) {
                 scheduleECarbsFromQuickWizard(ctx, quickWizardEntry)
             }
         })
@@ -587,7 +635,7 @@ class BolusWizard @Inject constructor(
                 commandQueue.bolus(detailedBolusInfo, object : Callback() {
                     override fun run() {
                         if (!result.success) {
-                            uiInteraction.runAlarm(result.comment, rh.gs(app.aaps.core.ui.R.string.treatmentdeliveryerror), app.aaps.core.ui.R.raw.boluserror)
+                            uiInteraction.reportBolusFailure(result, rh, ctx)
                             /* } else {
                                  val messageECarbs =
                                      rh.gs(app.aaps.core.ui.R.string.uel_extended_carbs) + "\n" + "@" + dateUtil.timeString(eventTime) + " " + carbs2 + "g/" + duration + "h"

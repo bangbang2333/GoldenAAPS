@@ -141,6 +141,18 @@ class DataReceiverTest : TestBase() {
     }
 
     @Test
+    fun `processIntent ignores China Ottai compatibility action`() {
+        // Arrange
+        val intent = createIntent(Intents.OTTAI_APP_CN)
+
+        // Act
+        dataReceiver.processIntent(context, intent)
+
+        // Assert
+        verify(dataWorkerStorage, never()).enqueue(any())
+    }
+
+    @Test
     fun `processIntent enqueues SyaiWorker for SYAI_APP`() {
         // Arrange
         val intent = createIntent(Intents.SYAI_APP)

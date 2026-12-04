@@ -75,6 +75,13 @@ class BLECommOperationResultTest {
     }
 
     @Test
+    fun `can set result code to FAILED`() {
+        result.resultCode = BLECommOperationResult.RESULT_FAILED
+
+        assertEquals(BLECommOperationResult.RESULT_FAILED, result.resultCode)
+    }
+
+    @Test
     fun `RESULT_NONE constant has value 0`() {
         assertEquals(0, BLECommOperationResult.RESULT_NONE)
     }
@@ -102,6 +109,11 @@ class BLECommOperationResultTest {
     @Test
     fun `RESULT_NOT_CONFIGURED constant has value 5`() {
         assertEquals(5, BLECommOperationResult.RESULT_NOT_CONFIGURED)
+    }
+
+    @Test
+    fun `RESULT_FAILED constant has value 6`() {
+        assertEquals(6, BLECommOperationResult.RESULT_FAILED)
     }
 
     @Test

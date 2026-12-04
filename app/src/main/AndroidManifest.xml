@@ -56,7 +56,7 @@
         <activity
             android:name="app.aaps.MainActivity"
             android:exported="true"
-            android:theme="@style/AppTheme.NoActionBar">
+            android:theme="@style/AppTheme.Launcher">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <action android:name="android.intent.action.MAIN" />
@@ -97,8 +97,6 @@
                 <action android:name="info.nightscout.androidaps.action.OTTAI_APP" />
                 <!-- Receiver from patched Syai Tag app -->
                 <action android:name="info.nightscout.androidaps.action.SYAI_TAG_APP" />
-                <!-- Receiver from patched Ottai app (China) -->
-                <action android:name="cn.diyaps.sharing.OT_APP" />
                 <!-- Receiver from patched SI app -->
                 <action android:name="cn.diyaps.sharing.SI_APP" />
                 <!-- Receiver from patched Sino app -->

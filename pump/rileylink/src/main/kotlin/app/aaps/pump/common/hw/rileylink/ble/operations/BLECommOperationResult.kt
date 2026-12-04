@@ -16,5 +16,6 @@ class BLECommOperationResult {
         const val RESULT_BUSY: Int = 3
         const val RESULT_INTERRUPTED: Int = 4
         const val RESULT_NOT_CONFIGURED: Int = 5
+        const val RESULT_FAILED: Int = 6
     }
 }

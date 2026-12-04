@@ -287,6 +287,27 @@ class BasalProfile {
         return basalByHour
     }
 
+    fun getProfilesByHalfHour(pumpType: PumpType): DoubleArray {
+        val entriesCopy = try {
+            getEntries()
+        } catch (ex: Exception) {
+            aapsLogger.error(LTag.PUMPCOMM, "Error generating half-hour basal profile entries.", ex)
+            null
+        }
+        val basalByHalfHour = DoubleArray(48)
+        if (entriesCopy.isNullOrEmpty()) return basalByHalfHour
+
+        for (i in entriesCopy.indices) {
+            val current = entriesCopy[i]
+            val currentInterval = ByteUtil.asUINT8(current.startTime_raw)
+            val nextInterval = if (i + 1 == entriesCopy.size) 48 else ByteUtil.asUINT8(entriesCopy[i + 1].startTime_raw)
+            for (interval in currentInterval until nextInterval.coerceAtMost(48)) {
+                basalByHalfHour[interval] = pumpType.determineCorrectBasalSize(current.rate)
+            }
+        }
+        return basalByHalfHour
+    }
+
     override fun toString(): String {
         return basalProfileToString()
     }

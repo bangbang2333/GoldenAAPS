@@ -4,11 +4,13 @@ import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.resources.ResourceHelper
 import app.aaps.pump.medtronic.MedtronicPumpPlugin
+import app.aaps.pump.medtronic.comm.MedtronicBolusCommandOutcome
 import app.aaps.pump.medtronic.data.dto.BasalProfile
 import app.aaps.pump.medtronic.data.dto.BatteryStatusDTO
 import app.aaps.pump.medtronic.data.dto.ClockDTO
 import app.aaps.pump.medtronic.data.dto.PumpSettingDTO
 import app.aaps.pump.medtronic.defs.BasalProfileStatus
+import app.aaps.pump.medtronic.defs.BatteryType
 import app.aaps.pump.medtronic.defs.MedtronicCommandType
 import app.aaps.pump.medtronic.defs.MedtronicNotificationType
 import app.aaps.pump.medtronic.defs.MedtronicUIResponseType
@@ -38,13 +40,8 @@ class MedtronicUIPostprocessor @Inject constructor(
     fun postProcessData(uiTask: MedtronicUITask) {
         when (uiTask.commandType) {
             MedtronicCommandType.SetBasalProfileSTD  -> {
-                val response = uiTask.result as Boolean?
-                if (response != null && response) {
-                    val basalProfile = uiTask.getParameter(0) as BasalProfile
-                    aapsLogger.debug("D: basal profile returned after set: $basalProfile")
-
-                    medtronicPumpStatus.basalsByHour = basalProfile.getProfilesByHour(medtronicPumpPlugin.pumpDescription.pumpType)
-                }
+                // An ACK does not prove that the complete profile is active. The plugin updates
+                // its cached values only after reading the profile back from the pump.
             }
 
             MedtronicCommandType.GetBasalProfileSTD  -> {
@@ -56,6 +53,7 @@ class MedtronicUIPostprocessor @Inject constructor(
                         val profilesByHour = basalProfile.getProfilesByHour(medtronicPumpPlugin.pumpDescription.pumpType)
                         if (!BasalProfile.isBasalProfileByHourUndefined(profilesByHour)) {
                             medtronicPumpStatus.basalsByHour = profilesByHour
+                            medtronicPumpStatus.basalsByHalfHour = basalProfile.getProfilesByHalfHour(medtronicPumpPlugin.pumpDescription.pumpType)
                             medtronicPumpStatus.basalProfileStatus = BasalProfileStatus.ProfileOK
                             //aapsLogger.debug("D: basal profile on read: basalsByHour: " +  BasalProfile.getProfilesByHourToString(medtronicPumpStatus.basalsByHour));
                         } else {
@@ -72,18 +70,19 @@ class MedtronicUIPostprocessor @Inject constructor(
             }
 
             MedtronicCommandType.SetBolus            -> {
-                medtronicPumpStatus.lastBolusAmount = uiTask.getDoubleFromParameters(0)
-                medtronicPumpStatus.lastBolusTime = Date()
+                if (uiTask.result === MedtronicBolusCommandOutcome.ACKNOWLEDGED) {
+                    medtronicPumpStatus.lastBolusAmount = uiTask.getDoubleFromParameters(0)
+                    medtronicPumpStatus.lastBolusTime = Date()
+                }
             }
 
             MedtronicCommandType.GetRemainingInsulin -> {
                 medtronicPumpStatus.reservoirRemainingUnits = uiTask.result as Double
+                medtronicPumpStatus.reservoirStatusInitialized = true
             }
 
             MedtronicCommandType.CancelTBR           -> {
-                medtronicPumpStatus.tempBasalStart = null
-                medtronicPumpStatus.tempBasalAmount = null
-                medtronicPumpStatus.tempBasalDuration = null
+                // Clear cached TBR state only after a read-back confirms cancellation.
             }
 
             MedtronicCommandType.GetRealTimeClock    -> {
@@ -101,12 +100,18 @@ class MedtronicUIPostprocessor @Inject constructor(
             MedtronicCommandType.GetBatteryStatus    -> {
                 val batteryStatusDTO = uiTask.result as BatteryStatusDTO?
                 if (batteryStatusDTO != null) {
-                    medtronicPumpStatus.batteryRemaining = batteryStatusDTO.getCalculatedPercent(medtronicPumpStatus.batteryType)
-                    if (batteryStatusDTO.voltage != null) {
-                        medtronicPumpStatus.batteryVoltage = batteryStatusDTO.voltage
-                    }
+                    medtronicPumpStatus.batteryStatusInitialized = true
+                    medtronicPumpStatus.batteryStatusType = batteryStatusDTO.batteryStatusType
+                    medtronicPumpStatus.batteryVoltage = batteryStatusDTO.voltage
+                    medtronicPumpStatus.batteryRemaining =
+                        if (medtronicPumpStatus.batteryType != BatteryType.None && batteryStatusDTO.voltage != null)
+                            batteryStatusDTO.getCalculatedPercent(medtronicPumpStatus.batteryType)
+                        else null
                     aapsLogger.debug(LTag.PUMP, String.format(Locale.ENGLISH, "BatteryStatus: %s", batteryStatusDTO.toString()))
                 } else {
+                    medtronicPumpStatus.batteryStatusInitialized = false
+                    medtronicPumpStatus.batteryStatusType = null
+                    medtronicPumpStatus.batteryRemaining = null
                     medtronicPumpStatus.batteryVoltage = null
                 }
             }

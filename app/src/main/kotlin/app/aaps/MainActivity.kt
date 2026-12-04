@@ -27,6 +27,7 @@ import androidx.appcompat.app.ActionBarDrawerToggle
 import androidx.appcompat.widget.Toolbar
 import androidx.core.view.GravityCompat
 import androidx.core.view.MenuCompat
+import androidx.core.view.doOnPreDraw
 import androidx.core.view.MenuProvider
 import app.aaps.activities.HistoryBrowseActivity
 import app.aaps.activities.PreferencesActivity
@@ -265,13 +266,16 @@ class MainActivity : DaggerAppCompatActivityWithResult() {
         mainMenuProvider?.let { addMenuProvider(it) }
         // Setup views on 2nd and next activity start
         // On 1st start app is still initializing, start() is delayed and run from EventAppInitialized
-        if (config.appInitialized) setupViews()
+        if (config.appInitialized) {
+            setupViews()
+            hideSplashWhenContentIsReady()
+        }
     }
 
     private fun start() {
-        binding.splash.visibility = View.GONE
         setUserStats()
         setupViews()
+        hideSplashWhenContentIsReady()
 
         if (startWizard() && !isRunningRealPumpTest()) {
             protectionCheck.queryProtection(this, ProtectionCheck.Protection.PREFERENCES, {
@@ -346,7 +350,6 @@ class MainActivity : DaggerAppCompatActivityWithResult() {
 
     override fun onResume() {
         super.onResume()
-        if (config.appInitialized) binding.splash.visibility = View.GONE
         if (!isProtectionCheckActive) {
             isProtectionCheckActive = true
             protectionCheck.queryProtection(this, ProtectionCheck.Protection.APPLICATION, UIRunnable { isProtectionCheckActive = false },
@@ -359,6 +362,10 @@ class MainActivity : DaggerAppCompatActivityWithResult() {
     private fun setWakeLock() {
         val keepScreenOn = preferences.get(BooleanKey.OverviewKeepScreenOn)
         if (keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun hideSplashWhenContentIsReady() {
+        binding.mainPager.doOnPreDraw { binding.splash.visibility = View.GONE }
     }
 
     private fun processPreferenceChange(ev: EventPreferenceChange) {

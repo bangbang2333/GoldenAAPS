@@ -6,6 +6,7 @@ import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.plugin.ActivePlugin
 import app.aaps.core.interfaces.pump.PumpEnactResult
+import app.aaps.core.interfaces.pump.PumpStatusReadResultProvider
 import app.aaps.core.interfaces.queue.Callback
 import app.aaps.core.interfaces.queue.Command
 import app.aaps.core.interfaces.resources.ResourceHelper
@@ -33,13 +34,16 @@ class CommandReadStatus(
     override val commandType: Command.CommandType = Command.CommandType.READSTATUS
 
     override fun execute() {
-        activePlugin.activePump.getPumpStatus(reason)
+        val pump = activePlugin.activePump
+        val explicitResult = if (pump is PumpStatusReadResultProvider) pump.readPumpStatus(reason)
+        else {
+            pump.getPumpStatus(reason)
+            null
+        }
         localAlertUtils.reportPumpStatusRead()
         aapsLogger.debug(LTag.PUMPQUEUE, "CommandReadStatus executed. Reason: $reason")
-        val pump = activePlugin.activePump
-        val result = pumpEnactResultProvider.get().success(false)
-        val lastConnection = pump.lastDataTime
-        if (lastConnection > System.currentTimeMillis() - T.mins(1).msecs()) result.success(true)
+        val result = explicitResult ?: pumpEnactResultProvider.get()
+            .success(pump.lastDataTime > System.currentTimeMillis() - T.mins(1).msecs())
         callback?.result(result)?.run()
     }
 

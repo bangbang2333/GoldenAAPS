@@ -20,4 +20,5 @@
     <string name="openapsama_min_5m_carb_impact_summary">默认值: 3.0  (AMA) 或者 8.0 (SMB)。这是默认的每5分钟碳水化合物吸收量。默认值为3毫克/dl/5 分钟。 当血糖的下降超过预期时, 或者不像预期的上升的那么多时，这个值就影响了活性碳水化合物的衰减速度, 以及在计算预测未来血糖时假设的碳水化合物吸收量,</string>
     <string name="absorption_cutoff_title">膳食最大吸收时间 [h]</string>
     <string name="absorption_cutoff_summary">任何膳食被认为完全吸收的时间。 剩余的碳水化合物将被忽略</string>
+    <string name="openapsama_min_5m_carb_impact">5 分钟最小碳水影响</string>
 </resources>

@@ -160,4 +160,23 @@ class BasalProfileUTest : MedtronicTestBase() {
         assertThat(entries[0].rate).isWithin(0.01).of(1.25)  // 50 / 40 = 1.25
         assertThat(entries[1].rate).isWithin(0.01).of(1.1)   // 44 / 40 = 1.1
     }
+
+    @Test
+    fun `test half hour basal changes are preserved`() {
+        val basalProfile = BasalProfile(aapsLogger)
+        basalProfile.addEntry(BasalProfileEntry(1.0, 0, 0))
+        basalProfile.addEntry(BasalProfileEntry(2.0, 0, 30))
+        basalProfile.addEntry(BasalProfileEntry(3.0, 1, 0))
+        basalProfile.generateRawDataFromEntries()
+
+        val profilesByHalfHour = basalProfile.getProfilesByHalfHour(PumpType.MEDTRONIC_522_722)
+        val entries = basalProfile.getEntries()
+
+        assertThat(entries).hasSize(3)
+        assertThat(entries[1].startTime!!.toString("HH:mm")).isEqualTo("00:30")
+        assertThat(profilesByHalfHour[0]).isWithin(0.01).of(1.0)
+        assertThat(profilesByHalfHour[1]).isWithin(0.01).of(2.0)
+        assertThat(profilesByHalfHour[2]).isWithin(0.01).of(3.0)
+        assertThat(profilesByHalfHour[47]).isWithin(0.01).of(3.0)
+    }
 }

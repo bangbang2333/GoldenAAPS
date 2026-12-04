@@ -9,4 +9,5 @@ enum class RileyLinkStringKey(
 ) : StringNonPreferenceKey {
 
     Name("pref_rileylink_name", ""),
+    HistoryDisplayCache("rileylink_history_display_cache_v1", "", exportable = false),
 }

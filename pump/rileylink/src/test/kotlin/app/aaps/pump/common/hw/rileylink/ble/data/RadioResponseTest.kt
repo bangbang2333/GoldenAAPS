@@ -131,6 +131,25 @@ class RadioResponseTest {
     }
 
     @Test
+    fun `init with null command still decodes FourByteSixByteLocal radio payload`() {
+        whenever(rileyLinkServiceData.firmwareVersion).thenReturn(RileyLinkFirmwareVersionBase.Version_2_0)
+        whenever(rileyLinkUtil.encoding).thenReturn(RileyLinkEncodingType.FourByteSixByteLocal)
+
+        val encodedPayload = byteArrayOf(0x55, 0x66)
+        val payloadData = byteArrayOf(
+            0xA7.toByte(), 0x94.toByte(), 0x88.toByte(), 0x37, 0x8D.toByte(),
+            0x09, 0x03, '7'.code.toByte(), '1'.code.toByte(), '2'.code.toByte()
+        )
+        val correctCRC = CRC.crc8(payloadData)
+        whenever(encoding4b6b.decode4b6b(encodedPayload)).thenReturn(payloadData + correctCRC)
+
+        radioResponse.init(byteArrayOf(0xDD.toByte(), 0xC4.toByte(), 0x01) + encodedPayload)
+
+        assertArrayEquals(payloadData, radioResponse.getPayload())
+        assertTrue(radioResponse.isValid())
+    }
+
+    @Test
     fun `isValid returns true for non-SendAndListen command`() {
         val command = mock<RileyLinkCommand>()
         whenever(command.getCommandType()).thenReturn(RileyLinkCommandType.GetVersion)
@@ -161,6 +180,31 @@ class RadioResponseTest {
         radioResponse.init(rxData)
 
         assertTrue(radioResponse.isValid())
+        assertTrue(radioResponse.diagnosticSummary().contains("decoded=true"))
+        assertTrue(radioResponse.diagnosticSummary().contains("crc=match"))
+        assertTrue(radioResponse.diagnosticSummary().contains("decodedLength=2"))
+    }
+
+    @Test
+    fun `diagnostics identify CRC mismatch without exposing payload`() {
+        whenever(rileyLinkServiceData.firmwareVersion).thenReturn(RileyLinkFirmwareVersionBase.Version_2_0)
+        whenever(rileyLinkUtil.encoding).thenReturn(RileyLinkEncodingType.FourByteSixByteLocal)
+
+        val command = mock<RileyLinkCommand>()
+        whenever(command.getCommandType()).thenReturn(RileyLinkCommandType.SendAndListen)
+        radioResponse.with(command)
+
+        val encodedPayload = byteArrayOf(0x55, 0x66)
+        val payloadData = byteArrayOf(0x12, 0x34)
+        whenever(encoding4b6b.decode4b6b(encodedPayload)).thenReturn(payloadData + 0x00)
+
+        radioResponse.init(byteArrayOf(0x00, 0x42, 0x01) + encodedPayload)
+
+        val diagnostic = radioResponse.diagnosticSummary()
+        assertFalse(radioResponse.isValid())
+        assertTrue(diagnostic.contains("crc=mismatch"))
+        assertTrue(diagnostic.contains("receivedLength=5"))
+        assertFalse(diagnostic.contains("12 34"))
     }
 
     @Test

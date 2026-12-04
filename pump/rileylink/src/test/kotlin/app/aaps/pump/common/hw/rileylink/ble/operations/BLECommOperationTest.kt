@@ -1,5 +1,6 @@
 package app.aaps.pump.common.hw.rileylink.ble.operations
 
+import android.bluetooth.BluetoothGatt
 import app.aaps.pump.common.hw.rileylink.ble.RileyLinkBLE
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -17,6 +18,16 @@ import java.util.concurrent.TimeUnit
  */
 class BLECommOperationTest {
 
+    @Test
+    fun `interrupt marks operation and releases waiter`() {
+        val operation = TestBLECommOperation()
+
+        operation.interrupt()
+
+        assertTrue(operation.interrupted)
+        assertTrue(operation.operationComplete.tryAcquire())
+    }
+
     private lateinit var rileyLinkBLE: RileyLinkBLE
 
     @BeforeEach
@@ -30,6 +41,7 @@ class BLECommOperationTest {
 
         assertFalse(operation.timedOut)
         assertFalse(operation.interrupted)
+        assertFalse(operation.failed)
         assertNull(operation.value)
         assertEquals(0, operation.operationComplete.availablePermits())
     }
@@ -108,7 +120,22 @@ class BLECommOperationTest {
         val value = byteArrayOf(0x01, 0x02)
 
         // Should not throw
-        operation.gattOperationCompletionCallback(uuid, value)
+        operation.gattOperationCompletionCallback(uuid, value, BluetoothGatt.GATT_SUCCESS)
+
+        assertFalse(operation.failed)
+        assertEquals(BLECommOperationResult.RESULT_SUCCESS, operation.resultCode())
+        assertTrue(operation.operationComplete.tryAcquire())
+    }
+
+    @Test
+    fun `failed gatt callback is not reported as success`() {
+        val operation = TestBLECommOperation()
+
+        operation.gattOperationCompletionCallback(UUID.randomUUID(), byteArrayOf(), BluetoothGatt.GATT_FAILURE)
+
+        assertTrue(operation.failed)
+        assertEquals(BLECommOperationResult.RESULT_FAILED, operation.resultCode())
+        assertTrue(operation.operationComplete.tryAcquire())
     }
 
     @Test

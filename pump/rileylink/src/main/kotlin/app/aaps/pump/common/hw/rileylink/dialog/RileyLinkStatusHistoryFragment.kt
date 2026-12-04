@@ -11,7 +11,7 @@ import app.aaps.core.interfaces.resources.ResourceHelper
 import app.aaps.core.interfaces.utils.DateUtil
 import app.aaps.pump.common.hw.rileylink.R
 import app.aaps.pump.common.hw.rileylink.RileyLinkUtil
-import app.aaps.pump.common.hw.rileylink.data.RLHistoryItem
+import app.aaps.pump.common.hw.rileylink.data.RileyLinkHistoryRecord
 import app.aaps.pump.common.hw.rileylink.databinding.RileylinkStatusHistoryBinding
 import app.aaps.pump.common.hw.rileylink.databinding.RileylinkStatusHistoryItemBinding
 import dagger.android.support.DaggerFragment
@@ -51,15 +51,15 @@ class RileyLinkStatusHistoryFragment : DaggerFragment() {
 
     private fun refreshData() {
         binding.historyList.adapter =
-            RecyclerViewAdapter(rileyLinkUtil.rileyLinkHistory.filter { isValidItem(it) }.sortedWith(RLHistoryItem.Comparator()))
+            RecyclerViewAdapter(rileyLinkUtil.historySnapshot().filter { isValidItem(it) }.sortedByDescending { it.timestamp })
     }
 
-    private fun isValidItem(item: RLHistoryItem): Boolean =
+    private fun isValidItem(item: RileyLinkHistoryRecord): Boolean =
         item.pumpDeviceState !== PumpDeviceState.Sleeping &&
             item.pumpDeviceState !== PumpDeviceState.Active &&
             item.pumpDeviceState !== PumpDeviceState.WakingUp
 
-    inner class RecyclerViewAdapter internal constructor(private val historyList: List<RLHistoryItem>) : RecyclerView.Adapter<RecyclerViewAdapter.HistoryViewHolder>() {
+    inner class RecyclerViewAdapter internal constructor(private val historyList: List<RileyLinkHistoryRecord>) : RecyclerView.Adapter<RecyclerViewAdapter.HistoryViewHolder>() {
 
         override fun onCreateViewHolder(viewGroup: ViewGroup, viewType: Int): HistoryViewHolder {
             val v = LayoutInflater.from(viewGroup.context).inflate(R.layout.rileylink_status_history_item, viewGroup, false)
@@ -68,9 +68,14 @@ class RileyLinkStatusHistoryFragment : DaggerFragment() {
 
         override fun onBindViewHolder(holder: HistoryViewHolder, position: Int) {
             val item = historyList[position]
-            holder.binding.historyTime.text = dateUtil.dateAndTimeAndSecondsString(item.dateTime.toDateTime().millis)
-            holder.binding.historySource.text = item.source.desc
-            holder.binding.historyDescription.text = item.getDescription(rh)
+            val timestamp = item.timestamp
+            holder.binding.historyTime.text = buildString {
+                append(dateUtil.dateString(timestamp))
+                append('\n')
+                append(dateUtil.timeStringWithSeconds(timestamp))
+            }
+            holder.binding.historySource.text = item.source
+            holder.binding.historyDescription.text = item.description
         }
 
         override fun getItemCount(): Int = historyList.size

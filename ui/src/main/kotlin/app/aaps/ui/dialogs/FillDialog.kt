@@ -1,5 +1,7 @@
 package app.aaps.ui.dialogs
 
+import app.aaps.core.objects.extensions.reportBolusFailure
+import android.content.Context
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -43,6 +45,7 @@ import kotlin.math.abs
 class FillDialog(val fm: FragmentManager) : DialogFragmentWithDate() {
 
     @Inject lateinit var constraintChecker: ConstraintsChecker
+    @Inject lateinit var ctx: Context
     @Inject lateinit var rh: ResourceHelper
     @Inject lateinit var commandQueue: CommandQueue
     @Inject lateinit var activePlugin: ActivePlugin
@@ -219,7 +222,7 @@ class FillDialog(val fm: FragmentManager) : DialogFragmentWithDate() {
         commandQueue.bolus(detailedBolusInfo, object : Callback() {
             override fun run() {
                 if (!result.success) {
-                    uiInteraction.runAlarm(result.comment, rh.gs(app.aaps.core.ui.R.string.treatmentdeliveryerror), app.aaps.core.ui.R.raw.boluserror)
+                    uiInteraction.reportBolusFailure(result, rh, ctx)
                 }
             }
         })

@@ -12,6 +12,7 @@ import app.aaps.core.interfaces.rx.bus.RxBus
 import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.pump.common.hw.rileylink.RileyLinkCommunicationManager
 import app.aaps.pump.common.hw.rileylink.RileyLinkUtil
+import app.aaps.pump.common.hw.rileylink.shouldRestoreLastGoodFrequency
 import app.aaps.pump.common.hw.rileylink.ble.RFSpy
 import app.aaps.pump.common.hw.rileylink.ble.RileyLinkBLE
 import app.aaps.pump.common.hw.rileylink.ble.defs.RileyLinkEncodingType
@@ -128,18 +129,35 @@ abstract class RileyLinkService : DaggerService() {
         rileyLinkServiceData.setServiceState(RileyLinkServiceState.TuneUpDevice)
         setPumpDeviceState(PumpDeviceState.Sleeping)
         val lastGoodFrequency = rileyLinkServiceData.lastGoodFrequency ?: preferences.get(RileyLinkDoubleKey.LastGoodDeviceFrequency)
+        rileyLinkServiceData.lastTuneUpTime = System.currentTimeMillis()
         val newFrequency = deviceCommunicationManager.tuneForDevice()
-        if (newFrequency != 0.0 && newFrequency != lastGoodFrequency) {
-            aapsLogger.info(LTag.PUMPBTCOMM, String.format(Locale.ENGLISH, "Saving new pump frequency of %.3f MHz", newFrequency))
-            preferences.put(RileyLinkDoubleKey.LastGoodDeviceFrequency, newFrequency)
+        if (newFrequency == 0.0) {
+            if (
+                shouldRestoreLastGoodFrequency(
+                    tunedFrequency = newFrequency,
+                    lastGoodFrequency = lastGoodFrequency,
+                    lastGoodFrequencyIsValid = deviceCommunicationManager.isValidFrequency(lastGoodFrequency)
+                )
+            ) {
+                aapsLogger.warn(
+                    LTag.PUMPBTCOMM,
+                    String.format(Locale.ENGLISH, "Pump tuning failed; restoring last good frequency %.3f MHz", lastGoodFrequency)
+                )
+                deviceCommunicationManager.setRadioFrequencyForPump(lastGoodFrequency)
+                rileyLinkServiceData.lastGoodFrequency = lastGoodFrequency
+                deviceCommunicationManager.clearNotConnectedCount()
+                setPumpDeviceState(PumpDeviceState.PumpUnreachable)
+                rileyLinkServiceData.setServiceState(RileyLinkServiceState.PumpConnectorReady)
+            } else {
+                rileyLinkServiceData.setServiceState(RileyLinkServiceState.PumpConnectorError, RileyLinkError.TuneUpOfDeviceFailed)
+            }
+        } else {
+            if (newFrequency != lastGoodFrequency) {
+                aapsLogger.info(LTag.PUMPBTCOMM, String.format(Locale.ENGLISH, "Saving new pump frequency of %.3f MHz", newFrequency))
+                preferences.put(RileyLinkDoubleKey.LastGoodDeviceFrequency, newFrequency)
+            }
             rileyLinkServiceData.lastGoodFrequency = newFrequency
             rileyLinkServiceData.tuneUpDone = true
-            rileyLinkServiceData.lastTuneUpTime = System.currentTimeMillis()
-        }
-        if (newFrequency == 0.0) {
-            // error tuning pump, pump not present ??
-            rileyLinkServiceData.setServiceState(RileyLinkServiceState.PumpConnectorError, RileyLinkError.TuneUpOfDeviceFailed)
-        } else {
             deviceCommunicationManager.clearNotConnectedCount()
             rileyLinkServiceData.setServiceState(RileyLinkServiceState.PumpConnectorReady)
         }

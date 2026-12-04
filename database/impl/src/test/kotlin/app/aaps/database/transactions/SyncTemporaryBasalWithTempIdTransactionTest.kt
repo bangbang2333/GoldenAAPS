@@ -76,6 +76,25 @@ class SyncTemporaryBasalWithTempIdTransactionTest {
         assertThat(existing.type).isEqualTo(TemporaryBasal.Type.EMULATED_PUMP_SUSPEND)
     }
 
+    @Test
+    fun `history sync does not reopen a temporary basal already ended by replacement`() {
+        val incoming = createTemporaryBasal(tempId = 500L, pumpId = 100L, rate = 0.2, duration = 30 * 60_000L, timestamp = 900L)
+        val existing = createTemporaryBasal(tempId = 500L, pumpId = null, rate = 0.2, duration = 10_000L, timestamp = 1_000L).also {
+            it.interfaceIDs.endId = 600L
+        }
+
+        whenever(temporaryBasalDao.findByPumpTempIds(500L, InterfaceIDs.PumpType.DANA_I, "ABC123")).thenReturn(existing)
+
+        val transaction = SyncTemporaryBasalWithTempIdTransaction(incoming, null)
+        transaction.database = database
+        transaction.run()
+
+        assertThat(existing.timestamp).isEqualTo(900L)
+        assertThat(existing.duration).isEqualTo(10_100L)
+        assertThat(existing.timestamp + existing.duration).isEqualTo(11_000L)
+        assertThat(existing.interfaceIDs.endId).isEqualTo(600L)
+    }
+
     private fun createTemporaryBasal(
         tempId: Long,
         pumpId: Long?,

@@ -1,7 +1,6 @@
 package app.aaps.pump.medtronic.dialog
 
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -12,17 +11,31 @@ import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.aaps.core.interfaces.resources.ResourceHelper
+import app.aaps.core.interfaces.rx.AapsSchedulers
+import app.aaps.core.interfaces.rx.bus.RxBus
+import app.aaps.core.interfaces.utils.fabric.FabricPrivacy
+import app.aaps.core.ui.activities.TranslatedDaggerAppCompatActivity
 import app.aaps.pump.common.defs.PumpHistoryEntryGroup
+import app.aaps.pump.common.events.EventRileyLinkDeviceStatusChange
 import app.aaps.pump.medtronic.R
-import app.aaps.pump.medtronic.comm.history.pump.PumpHistoryEntry
+import app.aaps.pump.medtronic.MedtronicPumpPlugin
 import app.aaps.pump.medtronic.data.MedtronicHistoryData
-import dagger.android.DaggerActivity
+import app.aaps.pump.medtronic.events.EventMedtronicPumpHistoryChanged
+import io.reactivex.rxjava3.disposables.CompositeDisposable
+import io.reactivex.rxjava3.kotlin.plusAssign
+import java.util.Locale
 import javax.inject.Inject
 
-class MedtronicHistoryActivity : DaggerActivity() {
+class MedtronicHistoryActivity : TranslatedDaggerAppCompatActivity() {
 
     @Inject lateinit var medtronicHistoryData: MedtronicHistoryData
+    @Inject lateinit var historyDisplayCache: MedtronicHistoryDisplayCache
     @Inject lateinit var rh: ResourceHelper
+    @Inject lateinit var rxBus: RxBus
+    @Inject lateinit var aapsSchedulers: AapsSchedulers
+    @Inject lateinit var fabricPrivacy: FabricPrivacy
+    @Inject lateinit var medtronicPumpPlugin: MedtronicPumpPlugin
+    @Inject lateinit var historyStatusFormatter: MedtronicHistoryStatusFormatter
 
     lateinit var historyTypeSpinner: Spinner
     lateinit var statusView: TextView
@@ -30,9 +43,10 @@ class MedtronicHistoryActivity : DaggerActivity() {
     lateinit var llm: LinearLayoutManager
     lateinit var recyclerViewAdapter: RecyclerViewAdapter
 
-    var filteredHistoryList: MutableList<PumpHistoryEntry> = ArrayList()
+    var filteredHistoryList: MutableList<MedtronicHistoryDisplayItem> = ArrayList()
     var manualChange = false
     lateinit var typeListFull: List<TypeList>
+    private var disposable = CompositeDisposable()
 
     //private var _binding: MedtronicHistoryActivityBinding? = null
 
@@ -45,15 +59,14 @@ class MedtronicHistoryActivity : DaggerActivity() {
 
     private fun filterHistory(group: PumpHistoryEntryGroup) {
         filteredHistoryList.clear()
-        val list: MutableList<PumpHistoryEntry> = ArrayList()
-        list.addAll(medtronicHistoryData.allHistory)
+        val list = historyDisplayCache.snapshot()
 
         //LOG.debug("Items on full list: {}", list.size());
         if (group === PumpHistoryEntryGroup.All) {
             filteredHistoryList.addAll(list)
         } else {
             for (pumpHistoryEntry in list) {
-                if (pumpHistoryEntry.entryType.group === group) {
+                if (pumpHistoryEntry.group === group) {
                     filteredHistoryList.add(pumpHistoryEntry)
                 }
             }
@@ -61,14 +74,48 @@ class MedtronicHistoryActivity : DaggerActivity() {
 
         recyclerViewAdapter.setHistoryListInternal(filteredHistoryList)
         recyclerViewAdapter.notifyDataSetChanged()
+        updateStatus(list.isEmpty())
+    }
 
-        //LOG.debug("Items on filtered list: {}", filteredHistoryList.size());
+    private fun updateStatus(allHistoryEmpty: Boolean) {
+        val status = when {
+            medtronicHistoryData.historyReadInProgress -> historyStatusFormatter.progress()
+
+            medtronicHistoryData.lastHistoryReadSucceeded == false && allHistoryEmpty ->
+                rh.gs(R.string.medtronic_history_status_read_failed)
+
+            medtronicHistoryData.lastHistoryReadSucceeded == false ->
+                rh.gs(R.string.medtronic_history_status_read_failed_cached)
+
+            allHistoryEmpty ->
+                rh.gs(R.string.medtronic_history_status_no_cache)
+
+            filteredHistoryList.isEmpty() ->
+                rh.gs(R.string.medtronic_history_status_no_records_for_filter)
+
+            else -> null
+        }
+        statusView.visibility = View.VISIBLE
+        statusView.text = listOfNotNull(status, historyStatusFormatter.details(medtronicPumpPlugin.nextHistoryReadAt)).joinToString("\n")
     }
 
     override fun onResume() {
         super.onResume()
         filterHistory(selectedGroup)
         setHistoryTypeSpinner()
+        disposable += rxBus
+            .toObservable(EventMedtronicPumpHistoryChanged::class.java)
+            .observeOn(aapsSchedulers.main)
+            .subscribe({ filterHistory(selectedGroup) }, fabricPrivacy::logException)
+        disposable += rxBus
+            .toObservable(EventRileyLinkDeviceStatusChange::class.java)
+            .observeOn(aapsSchedulers.main)
+            .subscribe({ updateStatus(historyDisplayCache.isEmpty()) }, fabricPrivacy::logException)
+    }
+
+    override fun onPause() {
+        disposable.clear()
+        super.onPause()
     }
 
     private fun setHistoryTypeSpinner() {
@@ -79,22 +126,23 @@ class MedtronicHistoryActivity : DaggerActivity() {
                 break
             }
         }
-        SystemClock.sleep(200)
         manualChange = false
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.medtronic_history_activity)
+        title = rh.gs(R.string.medtronic_pump_history)
+        supportActionBar?.setDisplayHomeAsUpEnabled(true)
+        supportActionBar?.setDisplayShowHomeEnabled(true)
         historyTypeSpinner = findViewById(R.id.medtronic_historytype)
         statusView = findViewById(R.id.medtronic_historystatus)
         recyclerView = findViewById(R.id.medtronic_history_recyclerview)
         recyclerView.setHasFixedSize(true)
         llm = LinearLayoutManager(this)
         recyclerView.layoutManager = llm
-        recyclerViewAdapter = RecyclerViewAdapter(filteredHistoryList)
+        recyclerViewAdapter = RecyclerViewAdapter(filteredHistoryList, resources.configuration.locales[0].language == Locale.CHINESE.language, rh)
         recyclerView.adapter = recyclerViewAdapter
-        statusView.visibility = View.GONE
         typeListFull = getTypeList(PumpHistoryEntryGroup.getTranslatedList(rh))
         val spinnerAdapter = ArrayAdapter(this, app.aaps.core.ui.R.layout.spinner_centered, typeListFull)
         historyTypeSpinner.adapter = spinnerAdapter
@@ -137,9 +185,13 @@ class MedtronicHistoryActivity : DaggerActivity() {
         }
     }
 
-    class RecyclerViewAdapter internal constructor(var historyList: List<PumpHistoryEntry>) : RecyclerView.Adapter<RecyclerViewAdapter.HistoryViewHolder>() {
+    class RecyclerViewAdapter internal constructor(
+        var historyList: List<MedtronicHistoryDisplayItem>,
+        private val useChineseLabels: Boolean,
+        private val rh: ResourceHelper
+    ) : RecyclerView.Adapter<RecyclerViewAdapter.HistoryViewHolder>() {
 
-        fun setHistoryListInternal(historyList: List<PumpHistoryEntry>) {
+        fun setHistoryListInternal(historyList: List<MedtronicHistoryDisplayItem>) {
             // this.historyList.clear();
             // this.historyList.addAll(historyList);
             this.historyList = historyList
@@ -157,9 +209,31 @@ class MedtronicHistoryActivity : DaggerActivity() {
 
         override fun onBindViewHolder(holder: HistoryViewHolder, position: Int) {
             val record = historyList[position]
-            holder.timeView.text = record.dateTimeString
-            holder.typeView.text = record.entryType.description
-            holder.valueView.text = record.displayableValue
+            holder.timeView.text = if (useChineseLabels && record.dateTimeString == "Unknown") "时间未知" else record.dateTimeString
+            if (record.isLocalTbrCommand) {
+                holder.typeView.text = when (record.localTbrOperation) {
+                    MedtronicLocalTbrOperation.CANCEL.name -> rh.gs(R.string.medtronic_history_local_tbr_cancel)
+                    else                                   -> rh.gs(R.string.medtronic_history_local_tbr_set)
+                }
+                holder.valueView.text = localTbrDescription(record)
+            } else {
+                holder.typeView.text = if (useChineseLabels) MedtronicHistoryChineseFormatter.typeName(record.entryType) else record.entryType.description
+                holder.valueView.text = if (useChineseLabels) record.chineseValue else record.displayableValue
+            }
+        }
+
+        private fun localTbrDescription(record: MedtronicHistoryDisplayItem): String {
+            val result = when (record.localTbrOutcome) {
+                MedtronicLocalTbrOutcome.NOT_SENT.name          -> rh.gs(R.string.medtronic_history_local_tbr_not_sent)
+                MedtronicLocalTbrOutcome.STATE_UNKNOWN.name     -> rh.gs(R.string.medtronic_history_local_tbr_unknown)
+                MedtronicLocalTbrOutcome.VERIFIED.name          -> rh.gs(R.string.medtronic_history_local_tbr_verified)
+                MedtronicLocalTbrOutcome.ALREADY_SATISFIED.name -> rh.gs(R.string.medtronic_history_local_tbr_already_satisfied)
+                else                                             -> rh.gs(R.string.medtronic_history_local_tbr_unknown)
+            }
+            return if (record.localTbrOperation == MedtronicLocalTbrOperation.SET.name &&
+                record.requestedRate != null && record.requestedDurationMinutes != null
+            ) rh.gs(R.string.medtronic_history_local_tbr_set_value, record.requestedRate, record.requestedDurationMinutes, result)
+            else result
         }
 
         override fun getItemCount(): Int {

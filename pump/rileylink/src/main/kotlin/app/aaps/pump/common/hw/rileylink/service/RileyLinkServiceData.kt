@@ -69,7 +69,7 @@ class RileyLinkServiceData @Inject constructor(
         lastServiceStateChange = System.currentTimeMillis()
         rileyLinkError = errorCode
         aapsLogger.info(LTag.PUMP, String.format(Locale.ENGLISH, "RileyLink State Changed: $newState - Error State: ${errorCode?.name}"))
-        rileyLinkUtil.rileyLinkHistory.add(RLHistoryItem(rileyLinkServiceState, errorCode, targetDevice))
+        rileyLinkUtil.addHistory(RLHistoryItem(rileyLinkServiceState, errorCode, targetDevice))
         rxBus.send(EventRileyLinkDeviceStatusChange(targetDevice, newState, errorCode))
     }
 }

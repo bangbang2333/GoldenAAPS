@@ -118,4 +118,51 @@
     <string name="stop_pressed">停止键按下了</string>
     <!--QuickWizard-->
     <!--    Widget-->
+
+    <!-- Chinese translations synchronized from official Crowdin dev resources. -->
+    <string name="additional_ecarbs">添加 eCarbs 扩展碳水</string>
+    <string name="confirm_treatment">请确认治疗</string>
+    <string name="delete_site_note">备注已删除</string>
+    <string name="do_you_want_recalculate_tdd_stats">您想重新计算 TDD每日总剂量统计数据吗？</string>
+    <string name="edit_site">编辑</string>
+    <string name="overview_edit_quickwizard_button_text">按钮文本</string>
+    <string name="overview_edit_quickwizard_superbolus">超级大剂量Superbolus</string>
+    <string name="overview_edit_quickwizard_use_positive_iob_only">仅限正IOB</string>
+    <string name="recalculate">重新计算</string>
+    <string name="record_site_arrow">部位箭头: %1$s</string>
+    <string name="record_site_location">部位位置：%1$s</string>
+    <string name="record_site_note">备注： %1$s</string>
+    <string name="until_changed">直到更改</string>
+    <string name="use_black_color">使用黑色</string>
+    <string name="widget_configuration">小组件配置</string>
+    <string name="widget_description">AAPS 小部件</string>
+    <string-array name="yes_no_positiveonly_negativeonly">
+        <item>两者都</item>
+        <item>仅正数</item>
+        <item>仅负数</item>
+    </string-array>
+    <!-- Toolbar configuration -->
+    <string name="quick_launch_selected_actions">已选操作</string>
+    <string name="a11y_drag_and_drop_handle">拖放控制柄</string>
+    <string name="a11y_only_on_phone">仅在手机上</string>
+    <string name="a11y_only_on_watch">仅在手表上</string>
+    <string name="change_your_input">请修改输入内容！</string>
+    <string name="constraints_violation">违反约束条件</string>
+    <string name="limitations">限制条件</string>
+    <string name="overview_edit_quickwizard_percentage_too_high">百分比过高！</string>
+    <string name="overview_edit_quickwizard_useforcalculation">用于计算：</string>
+    <string name="overview_edit_quickwizard_valid">有效：</string>
+    <string name="quickwizard_settings">快速向导设置</string>
+    <string name="record_site_change">记录部位位置</string>
+    <string name="select_site">点击下方选择部位</string>
+    <string name="site_back">背面</string>
+    <string name="site_child">儿童</string>
+    <string name="site_front">正面</string>
+    <string name="site_man">男性</string>
+    <string name="site_management">部位管理配置</string>
+    <string name="site_management_description">在此选择管理泵输注部位、动态血糖传感器部位或两者。检测到新的相关记录时，将自动显示部位管理对话框。</string>
+    <string name="site_woman">女性</string>
+    <string name="survey_comment">注意：只会匿名上传本页面显示的数据。本次 AAPS 安装会分配一个标识。如果主要配置发生变化，可以再次提交数据；请至少连续运行一周，以便正确反映目标范围内时间。感谢你的帮助。</string>
+    <string name="user_profile">用户画像</string>
+    <string name="user_profile_description">用户画像用于显示男性、女性或儿童最常用的部位。</string>
 </resources>

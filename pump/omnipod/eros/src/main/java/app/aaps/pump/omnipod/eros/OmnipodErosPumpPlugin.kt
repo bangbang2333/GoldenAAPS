@@ -859,7 +859,7 @@ class OmnipodErosPumpPlugin @Inject constructor(
         try {
             aapsLogger.debug(LTag.PUMP, "Executing command: {}", commandType)
 
-            rileyLinkUtil.rileyLinkHistory.add(RLHistoryItemOmnipod(commandType))
+            rileyLinkUtil.addHistory(RLHistoryItemOmnipod(commandType))
 
             return supplier.get()
         } finally {

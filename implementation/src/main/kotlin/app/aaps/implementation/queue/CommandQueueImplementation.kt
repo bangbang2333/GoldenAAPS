@@ -25,6 +25,7 @@ import app.aaps.core.interfaces.notifications.Notification
 import app.aaps.core.interfaces.plugin.ActivePlugin
 import app.aaps.core.interfaces.profile.Profile
 import app.aaps.core.interfaces.profile.ProfileFunction
+import app.aaps.core.interfaces.pump.BolusPreparation
 import app.aaps.core.interfaces.pump.BolusProgressData
 import app.aaps.core.interfaces.pump.DetailedBolusInfo
 import app.aaps.core.interfaces.pump.PumpEnactResult
@@ -108,6 +109,14 @@ class CommandQueueImplementation @Inject constructor(
     internal var handler = Handler(HandlerThread(this::class.simpleName + "Handler").also { it.start() }.looper)
 
     private val queue = LinkedList<Command>()
+    // All pause transitions, SMB admission and pickup share the CommandQueueImplementation monitor.
+    private data class Confirmation(val expiresAt: Long, val confirmed: Boolean = false)
+    private val confirmations = mutableMapOf<Long, Confirmation>()
+    private var nextConfirmationId = 0L
+    private var lastPickedSmbId: Long? = null
+
+    internal fun confirmationClock(): Long = SystemClock.elapsedRealtime()
+
     override var waitingForDisconnect = false
 
     @Volatile var performing: Command? = null
@@ -164,6 +173,11 @@ class CommandQueueImplementation @Inject constructor(
     override fun isRunning(type: CommandType): Boolean = performing?.commandType == type
 
     @Synchronized
+    override fun isInQueue(type: CommandType): Boolean = synchronized(queue) {
+        queue.any { it.commandType == type }
+    }
+
+    @Synchronized
     private fun removeAll(type: CommandType) {
         synchronized(queue) {
             for (i in queue.indices.reversed()) {
@@ -207,12 +221,50 @@ class CommandQueueImplementation @Inject constructor(
     @Synchronized
     private fun add(command: Command) {
         aapsLogger.debug(LTag.PUMPQUEUE, "Adding: " + command.javaClass.simpleName + " - " + command.log())
-        synchronized(queue) { queue.add(command) }
+        synchronized(queue) {
+            val prioritizeTreatment = command.commandType == CommandType.BOLUS ||
+                (activePlugin.activePump.prioritizesTreatmentCommandsOverBackgroundReads() &&
+                    command.commandType in PRIORITY_TREATMENT_COMMANDS)
+            if (prioritizeTreatment) {
+                val deferredReads = queue.filter { it.commandType in DEFERRABLE_BACKGROUND_READS }
+                queue.removeAll(deferredReads.toSet())
+                queue.add(command)
+                queue.addAll(deferredReads)
+                if (deferredReads.isNotEmpty()) {
+                    aapsLogger.info(
+                        LTag.PUMPQUEUE,
+                        "${command.commandType} moved ahead of ${deferredReads.size} pending read command(s)"
+                    )
+                }
+            } else {
+                queue.add(command)
+            }
+        }
+    }
+
+    private companion object {
+
+        val PRIORITY_TREATMENT_COMMANDS = setOf(
+            CommandType.BOLUS,
+            CommandType.SMB_BOLUS,
+            CommandType.TEMPBASAL,
+            CommandType.BASAL_PROFILE
+        )
+
+        val DEFERRABLE_BACKGROUND_READS = setOf(
+            CommandType.READSTATUS,
+            CommandType.LOAD_HISTORY,
+            CommandType.LOAD_EVENTS,
+            CommandType.LOAD_TDD
+        )
     }
 
     @Synchronized
     override fun pickup() {
-        synchronized(queue) { performing = queue.poll() }
+        synchronized(queue) {
+            performing = queue.poll()
+            (performing as? CommandSMBBolus)?.let { lastPickedSmbId = it.bolusId }
+        }
     }
 
     @Synchronized
@@ -231,6 +283,7 @@ class CommandQueueImplementation @Inject constructor(
 
     override fun performing(): Command? = performing
 
+    @Synchronized
     override fun resetPerforming() {
         performing = null
     }
@@ -278,6 +331,65 @@ class CommandQueueImplementation @Inject constructor(
         return false
     }
 
+    @Synchronized
+    override fun isSmbPaused(): Boolean {
+        pruneConfirmations()
+        return confirmations.isNotEmpty()
+    }
+
+    private fun pruneConfirmations() {
+        val now = confirmationClock()
+        confirmations.entries.removeAll { it.value.expiresAt <= now }
+    }
+
+    override fun beginBolusConfirmation(): Long? {
+        val dropped: List<CommandSMBBolus>
+        val id: Long
+        synchronized(this) {
+            val smbStillDelivering = lastPickedSmbId?.let { (activePlugin.activePump as? BolusPreparation)?.isBolusProgressActive(it) } == true
+            if (smbStillDelivering || isRunning(CommandType.SMB_BOLUS) || isRunning(CommandType.BOLUS) || isInQueue(CommandType.BOLUS)) return null
+            pruneConfirmations()
+            id = ++nextConfirmationId
+            confirmations[id] = Confirmation(confirmationClock() + CommandQueue.BOLUS_CONFIRMATION_MS)
+            dropped = synchronized(queue) {
+                queue.filterIsInstance<CommandSMBBolus>().also { queue.removeAll(it.toSet()) }
+            }
+        }
+        // Notify after releasing both locks. The loop callback may itself access the queue.
+        try {
+            dropped.forEach { it.dropForBolusConfirmation() }
+        } catch (e: Throwable) {
+            endBolusConfirmation(id)
+            throw e
+        }
+        return id
+    }
+
+    @Synchronized
+    override fun endBolusConfirmation(id: Long) {
+        confirmations.remove(id)
+    }
+
+    @Synchronized
+    override fun handOverBolusConfirmation(id: Long): Boolean {
+        pruneConfirmations()
+        val pause = confirmations[id] ?: return false
+        if (pause.confirmed) return false
+        confirmations[id] = Confirmation(confirmationClock() + CommandQueue.BOLUS_HAND_OVER_MS, confirmed = true)
+        return true
+    }
+
+    @Synchronized
+    override fun bolusForConfirmation(id: Long, detailedBolusInfo: DetailedBolusInfo, callback: Callback?): Boolean {
+        pruneConfirmations()
+        if (confirmations.remove(id)?.confirmed != true || detailedBolusInfo.insulin <= 0.0 || detailedBolusInfo.bolusType == BS.Type.SMB || bolusInQueue()) {
+            callback?.result(pumpEnactResultProvider.get().enacted(false).success(false).comment(app.aaps.core.ui.R.string.bolus_confirmation_expired))?.run()
+            return false
+        }
+        // This monitor remains held through normal admission. Pickup and an SMB enqueue cannot interleave.
+        return bolus(detailedBolusInfo, callback)
+    }
+
     // returns true if command is queued
     @Synchronized
     override fun bolus(detailedBolusInfo: DetailedBolusInfo, callback: Callback?): Boolean {
@@ -315,6 +427,10 @@ class CommandQueueImplementation @Inject constructor(
         }
         val type = if (detailedBolusInfo.bolusType == BS.Type.SMB) CommandType.SMB_BOLUS else CommandType.BOLUS
         if (type == CommandType.SMB_BOLUS) {
+            if (isSmbPaused()) {
+                callback?.result(pumpEnactResultProvider.get().enacted(false).success(false).comment(app.aaps.core.ui.R.string.smb_paused_for_bolus))?.run()
+                return false
+            }
             if (bolusInQueue()) {
                 aapsLogger.debug(LTag.PUMPQUEUE, "Rejecting SMB since a bolus is queue/running")
                 callback?.result(pumpEnactResultProvider.get().enacted(false).success(false))?.run()
@@ -339,11 +455,14 @@ class CommandQueueImplementation @Inject constructor(
         detailedBolusInfo.carbs =
             constraintChecker.applyCarbsConstraints(ConstraintObject(detailedBolusInfo.carbs.toInt(), aapsLogger)).value().toDouble()
         // add new command to queue
-        BolusProgressData.set(detailedBolusInfo.insulin, isSMB = detailedBolusInfo.bolusType === BS.Type.SMB, id = detailedBolusInfo.id)
+        val sessionScopedProgress = activePlugin.activePump.pumpDescription.pumpType.manufacturer() == app.aaps.core.data.pump.defs.ManufacturerType.Medtronic
+        BolusProgressData.set(detailedBolusInfo.insulin, isSMB = detailedBolusInfo.bolusType === BS.Type.SMB, id = detailedBolusInfo.id, sessionScoped = sessionScopedProgress)
         if (detailedBolusInfo.bolusType == BS.Type.SMB) {
-            add(CommandSMBBolus(injector, detailedBolusInfo, callback))
+            add(CommandSMBBolus(injector, detailedBolusInfo, callback, sessionScopedProgress, ::isSmbPaused))
         } else {
-            add(CommandBolus(injector, detailedBolusInfo, callback, type, carbsRunnable))
+            // A different manual dose changes what any overlapping confirmation was calculated against.
+            if (detailedBolusInfo.insulin > 0.0) confirmations.clear()
+            add(CommandBolus(injector, detailedBolusInfo, callback, type, carbsRunnable, sessionScopedProgress))
             if (type == CommandType.BOLUS) { // Bring up bolus progress dialog (start here, so the dialog is shown when the bolus is requested,
                 // not when the Bolus command is starting. The command closes the dialog upon completion).
                 showBolusProgressDialog(detailedBolusInfo)

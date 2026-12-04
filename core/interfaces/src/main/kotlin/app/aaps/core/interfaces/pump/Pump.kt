@@ -71,6 +71,13 @@ interface Pump {
     fun waitForDisconnectionInSeconds(): Int = 5
 
     /**
+     * Some pump transports execute long read-only operations in the same serialized queue as
+     * treatment commands. Drivers may opt in so pending treatment writes are moved ahead of
+     * reads that have not started yet. An in-flight pump command is never interrupted.
+     */
+    fun prioritizesTreatmentCommandsOverBackgroundReads(): Boolean = false
+
+    /**
      * Stop connection process
      */
     fun stopConnecting()

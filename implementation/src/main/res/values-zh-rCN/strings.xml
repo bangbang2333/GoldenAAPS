@@ -12,4 +12,19 @@
     <string name="above" comment="above &quot;in range&quot;">上方</string>
     <string name="hba1c">糖化血红蛋白: </string>
     <!--    PumpStatusGenerator-->
+
+    <!-- Chinese translations synchronized from official Crowdin dev resources. -->
+    <string name="carbs_short" comment="max 6 characters">碳水</string>
+    <string name="short_status_battery">电池: %1$d%%</string>
+    <string name="short_status_last_bolus">上次大剂量: %1$sU @ %2$s</string>
+    <string name="short_status_last_connection">上次连接: %1$d 分钟以前</string>
+    <string name="short_status_not_initialized">泵未初始化</string>
+    <string name="short_status_temp_basal">临时基础率：%1$s</string>
+    <string name="day_tir">日间目标范围内时间</string>
+    <string name="detailed_14_days">详细 14 天数据</string>
+    <string name="night_tir">夜间目标范围内时间</string>
+    <string name="short_status_alert">警报：%1$s</string>
+    <string name="short_status_extended">延长：%1$s</string>
+    <string name="short_status_reservoir">储药量：%1$dU</string>
+    <string name="std_deviation">标准差：%1$s</string>
 </resources>

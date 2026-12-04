@@ -1,11 +1,13 @@
 package app.aaps.implementation.queue.commands
 
+import app.aaps.core.interfaces.aps.SmbIntervalGate
 import app.aaps.core.data.time.T
 import app.aaps.core.interfaces.db.PersistenceLayer
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.plugin.ActivePlugin
 import app.aaps.core.interfaces.pump.BolusProgressData
+import app.aaps.core.interfaces.pump.BolusPreparation
 import app.aaps.core.interfaces.pump.DetailedBolusInfo
 import app.aaps.core.interfaces.pump.PumpEnactResult
 import app.aaps.core.interfaces.queue.Callback
@@ -22,6 +24,8 @@ class CommandSMBBolus(
     injector: HasAndroidInjector,
     private val detailedBolusInfo: DetailedBolusInfo,
     override val callback: Callback?,
+    private val sessionScopedProgress: Boolean = false,
+    private val smbPaused: () -> Boolean = { false },
 ) : Command {
 
     @Inject lateinit var aapsLogger: AAPSLogger
@@ -37,15 +41,21 @@ class CommandSMBBolus(
         injector.androidInjector().inject(this)
     }
 
+    val bolusId: Long get() = detailedBolusInfo.id
+
     override val commandType: Command.CommandType = Command.CommandType.SMB_BOLUS
 
     override fun execute() {
         val r: PumpEnactResult
         val lastBolusTime = persistenceLayer.getNewestBolus()?.timestamp ?: 0L
         aapsLogger.debug(LTag.PUMPQUEUE, "Last bolus: $lastBolusTime ${dateUtil.dateAndTimeAndSecondsString(lastBolusTime)}")
-        if (lastBolusTime != 0L && lastBolusTime + T.mins(preferences.get(IntKey.ApsMaxSmbFrequency).toLong()).msecs() > dateUtil.now()) {
+        if (smbPaused()) {
+            r = pumpEnactResultProvider.get().enacted(false).success(false).comment(app.aaps.core.ui.R.string.smb_paused_for_bolus)
+        } else if (SmbIntervalGate.tooSoon(lastBolusTime, preferences.get(IntKey.ApsMaxSmbFrequency), dateUtil.now())) {
             aapsLogger.debug(LTag.APS, "SMB requested but still in ${preferences.get(IntKey.ApsMaxSmbFrequency)} min interval")
             r = pumpEnactResultProvider.get().enacted(false).success(false).comment("SMB requested but still in ${preferences.get(IntKey.ApsMaxSmbFrequency)} min interval")
+        } else if (lastBolusTime > detailedBolusInfo.lastKnownBolusTime) {
+            r = pumpEnactResultProvider.get().enacted(false).success(false).comment("Another bolus was issued since the SMB request")
         } else if (detailedBolusInfo.deliverAtTheLatest != 0L && detailedBolusInfo.deliverAtTheLatest + T.mins(1).msecs() > System.currentTimeMillis()) {
             r = activePlugin.activePump.deliverTreatment(detailedBolusInfo)
         } else {
@@ -54,12 +64,19 @@ class CommandSMBBolus(
         }
         aapsLogger.debug(LTag.PUMPQUEUE, "Result success: ${r.success} enacted: ${r.enacted}")
         callback?.result(r)?.run()
-        BolusProgressData.bolusEnded = true
+        val completeProgress: () -> Unit = { BolusProgressData.markEnded(detailedBolusInfo.id, sessionScopedProgress); Unit }
+        if ((activePlugin.activePump as? BolusPreparation)?.deferBolusProgressCompletion(detailedBolusInfo.id, completeProgress) != true)
+            completeProgress()
     }
 
     override fun status(): String = rh.gs(app.aaps.core.ui.R.string.smb_bolus_u, detailedBolusInfo.insulin)
 
     override fun log(): String = "SMB BOLUS ${rh.gs(app.aaps.core.ui.R.string.format_insulin_units, detailedBolusInfo.insulin)}"
+    fun dropForBolusConfirmation() {
+        BolusProgressData.markEnded(bolusId, requireIdMatch = true)
+        callback?.result(pumpEnactResultProvider.get().enacted(false).success(false).comment(app.aaps.core.ui.R.string.smb_paused_for_bolus))?.run()
+    }
+
     override fun cancel() {
         aapsLogger.debug(LTag.PUMPQUEUE, "Result cancel")
         callback?.result(pumpEnactResultProvider.get().success(false).comment(app.aaps.core.ui.R.string.connectiontimedout))?.run()

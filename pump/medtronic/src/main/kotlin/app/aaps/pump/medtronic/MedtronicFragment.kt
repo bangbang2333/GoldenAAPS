@@ -2,6 +2,7 @@ package app.aaps.pump.medtronic
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.drawable.Animatable
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -28,19 +29,25 @@ import app.aaps.core.interfaces.rx.events.EventTempBasalChange
 import app.aaps.core.interfaces.utils.DateUtil
 import app.aaps.core.interfaces.utils.fabric.FabricPrivacy
 import app.aaps.core.ui.dialogs.OKDialog
+import app.aaps.pump.common.events.EventRileyLinkBatteryLevelChanged
 import app.aaps.pump.common.events.EventRileyLinkDeviceStatusChange
 import app.aaps.pump.common.extensions.stringResource
+import app.aaps.pump.common.hw.rileylink.ble.device.OrangeLinkBatteryCycle
 import app.aaps.pump.common.hw.rileylink.defs.RileyLinkServiceState
 import app.aaps.pump.common.hw.rileylink.defs.RileyLinkTargetDevice
 import app.aaps.pump.common.hw.rileylink.dialog.RileyLinkStatusActivity
 import app.aaps.pump.common.hw.rileylink.service.RileyLinkServiceData
 import app.aaps.pump.medtronic.databinding.MedtronicFragmentBinding
+import app.aaps.pump.medtronic.data.dto.BatteryStatusDTO
+import app.aaps.pump.medtronic.data.MedtronicHistoryData
 import app.aaps.pump.medtronic.defs.BatteryType
 import app.aaps.pump.medtronic.defs.MedtronicCommandType
 import app.aaps.pump.medtronic.dialog.MedtronicHistoryActivity
+import app.aaps.pump.medtronic.dialog.MedtronicHistoryStatusFormatter
 import app.aaps.pump.medtronic.driver.MedtronicPumpStatus
 import app.aaps.pump.medtronic.events.EventMedtronicPumpConfigurationChanged
 import app.aaps.pump.medtronic.events.EventMedtronicPumpValuesChanged
+import app.aaps.pump.medtronic.events.EventMedtronicPumpHistoryChanged
 import app.aaps.pump.medtronic.util.MedtronicUtil
 import dagger.android.support.DaggerFragment
 import io.reactivex.rxjava3.disposables.CompositeDisposable
@@ -62,8 +69,11 @@ class MedtronicFragment : DaggerFragment() {
     @Inject lateinit var medtronicUtil: MedtronicUtil
     @Inject lateinit var medtronicPumpStatus: MedtronicPumpStatus
     @Inject lateinit var rileyLinkServiceData: RileyLinkServiceData
+    @Inject lateinit var orangeLinkBatteryCycle: OrangeLinkBatteryCycle
     @Inject lateinit var aapsSchedulers: AapsSchedulers
     @Inject lateinit var pumpSync: PumpSync
+    @Inject lateinit var medtronicHistoryData: MedtronicHistoryData
+    @Inject lateinit var historyStatusFormatter: MedtronicHistoryStatusFormatter
 
     private var disposable: CompositeDisposable = CompositeDisposable()
 
@@ -108,12 +118,23 @@ class MedtronicFragment : DaggerFragment() {
                 displayNotConfiguredDialog()
             } else {
                 binding.refresh.isEnabled = false
-                medtronicPumpPlugin.resetStatusState()
-                commandQueue.readStatus(rh.gs(R.string.clicked_refresh), object : Callback() {
-                    override fun run() {
-                        activity?.runOnUiThread { if (_binding != null) binding.refresh.isEnabled = true }
-                    }
-                })
+                if (medtronicPumpPlugin.resetStatusState()) {
+                    val requestId = medtronicPumpPlugin.manualRefreshRequestId
+                    updateRefreshStatus()
+                    commandQueue.readStatus(rh.gs(R.string.clicked_refresh), object : Callback() {
+                        override fun run() {
+                            medtronicPumpPlugin.cancelPendingManualRefresh(requestId)
+                            activity?.runOnUiThread {
+                                if (_binding != null) {
+                                    binding.refresh.isEnabled = !medtronicPumpPlugin.manualRefreshPending
+                                    updateGUI()
+                                }
+                            }
+                        }
+                    })
+                } else {
+                    binding.refresh.isEnabled = !medtronicPumpPlugin.manualRefreshPending
+                }
             }
         }
 
@@ -133,7 +154,11 @@ class MedtronicFragment : DaggerFragment() {
         disposable += rxBus
             .toObservable(EventRefreshButtonState::class.java)
             .observeOn(aapsSchedulers.main)
-            .subscribe({ binding.refresh.isEnabled = it.newState }, fabricPrivacy::logException)
+            .subscribe({ binding.refresh.isEnabled = it.newState && !medtronicPumpPlugin.manualRefreshPending }, fabricPrivacy::logException)
+        disposable += rxBus
+            .toObservable(EventMedtronicPumpHistoryChanged::class.java)
+            .observeOn(aapsSchedulers.main)
+            .subscribe({ updateRefreshStatus() }, fabricPrivacy::logException)
         disposable += rxBus
             .toObservable(EventRileyLinkDeviceStatusChange::class.java)
             .observeOn(aapsSchedulers.main)
@@ -143,6 +168,10 @@ class MedtronicFragment : DaggerFragment() {
                        }, fabricPrivacy::logException)
         disposable += rxBus
             .toObservable(EventMedtronicPumpValuesChanged::class.java)
+            .observeOn(aapsSchedulers.main)
+            .subscribe({ updateGUI() }, fabricPrivacy::logException)
+        disposable += rxBus
+            .toObservable(EventRileyLinkBatteryLevelChanged::class.java)
             .observeOn(aapsSchedulers.main)
             .subscribe({ updateGUI() }, fabricPrivacy::logException)
         disposable += rxBus
@@ -171,13 +200,20 @@ class MedtronicFragment : DaggerFragment() {
             .subscribe({ updateGUI() }, fabricPrivacy::logException)
 
         updateGUI()
+        setGoldPumpAnimationRunning(true)
     }
 
     @Synchronized
     override fun onPause() {
+        setGoldPumpAnimationRunning(false)
         super.onPause()
         disposable.clear()
         handler.removeCallbacksAndMessages(null)
+    }
+
+    private fun setGoldPumpAnimationRunning(running: Boolean) {
+        val drawable = _binding?.pumpImage?.compoundDrawables?.getOrNull(1) as? Animatable ?: return
+        if (running) drawable.start() else drawable.stop()
     }
 
     @Synchronized
@@ -196,6 +232,7 @@ class MedtronicFragment : DaggerFragment() {
     @SuppressLint("SetTextI18n")
     @Synchronized
     private fun setDeviceStatus() {
+        updateRefreshStatus()
         val resourceId = rileyLinkServiceData.rileyLinkServiceState.resourceId
         val rileyLinkError = rileyLinkServiceData.rileyLinkError
         binding.rlStatus.text =
@@ -234,9 +271,9 @@ class MedtronicFragment : DaggerFragment() {
                     val cmdResourceId = cmd.resourceId //!!
                     if (cmd == MedtronicCommandType.GetHistoryData) {
                         binding.pumpStatusIcon.text = medtronicUtil.frameNumber?.let {
-                            rh.gs(cmdResourceId!!, medtronicUtil.pageNumber, medtronicUtil.frameNumber)
+                            rh.gs(cmdResourceId!!, medtronicUtil.pageNumber + 1, medtronicUtil.frameNumber)
                         }
-                            ?: rh.gs(R.string.medtronic_cmd_desc_get_history_request, medtronicUtil.pageNumber)
+                            ?: rh.gs(R.string.medtronic_cmd_desc_get_history_request, medtronicUtil.pageNumber + 1)
                     } else {
                         binding.pumpStatusIcon.text = " " + (cmdResourceId?.let { rh.gs(it) }
                             ?: cmd.commandDescription)
@@ -264,6 +301,23 @@ class MedtronicFragment : DaggerFragment() {
                 rh.gs(R.string.medtronic_error_operation_not_possible_no_configuration)
             )
         }
+    }
+
+    private fun updateRefreshStatus() {
+        val currentBinding = _binding ?: return
+        val result = medtronicPumpPlugin.manualRefreshResult
+        val reading = medtronicHistoryData.historyReadInProgress
+        val pending = medtronicPumpPlugin.manualRefreshPending
+        val summary = when {
+            reading -> historyStatusFormatter.progress()
+            pending -> rh.gs(R.string.medtronic_refresh_running)
+            result != null -> rh.gs(result.messageResource)
+            medtronicHistoryData.lastHistoryReadSucceeded == false -> rh.gs(R.string.medtronic_history_status_read_failed)
+            else -> null
+        }
+        currentBinding.refreshStatus.text = listOfNotNull(summary, historyStatusFormatter.details(medtronicPumpPlugin.nextHistoryReadAt)).joinToString("\n")
+        val warning = !reading && !pending && (result?.success == false || medtronicHistoryData.lastHistoryReadSucceeded == false)
+        currentBinding.refreshStatus.setTextColor(rh.gac(context, if (warning) app.aaps.core.ui.R.attr.warningColor else app.aaps.core.ui.R.attr.defaultTextColor))
     }
 
     // GUI functions
@@ -334,19 +388,30 @@ class MedtronicFragment : DaggerFragment() {
         binding.tempBasal.text = tbrStr
 
         // battery
-        if (medtronicPumpStatus.batteryType == BatteryType.None || medtronicPumpStatus.batteryVoltage == null) {
-            binding.pumpStateBattery.text = medtronicPumpStatus.batteryRemaining?.let { "{fa-battery-" + it / 25 + "}" } ?: rh.gs(app.aaps.core.ui.R.string.unknown)
+        if (!medtronicPumpStatus.batteryStatusInitialized) {
+            binding.pumpStateBattery.text = rh.gs(app.aaps.core.ui.R.string.unknown)
+        } else if (medtronicPumpStatus.batteryType == BatteryType.None || medtronicPumpStatus.batteryVoltage == null) {
+            binding.pumpStateBattery.text = when (medtronicPumpStatus.batteryStatusType) {
+                BatteryStatusDTO.BatteryStatusType.Normal -> rh.gs(R.string.medtronic_battery_status_normal)
+                BatteryStatusDTO.BatteryStatusType.Low -> rh.gs(R.string.medtronic_battery_status_low)
+                else -> rh.gs(app.aaps.core.ui.R.string.unknown)
+            }
         } else {
-            binding.pumpStateBattery.text =
-                (medtronicPumpStatus.batteryRemaining?.let { "{fa-battery-" + it / 25 + "}  " + it + "%" } ?: "") +
-                    String.format(Locale.getDefault(), "  (%.2f V)", medtronicPumpStatus.batteryVoltage)
-
+            binding.pumpStateBattery.text = medtronicPumpStatus.batteryRemaining?.let { percent ->
+                rh.gs(R.string.medtronic_battery_estimate_with_voltage, percent, medtronicPumpStatus.batteryVoltage)
+            } ?: String.format(Locale.getDefault(), "%.2f V", medtronicPumpStatus.batteryVoltage)
         }
-        warnColors.setColorInverse(binding.pumpStateBattery, (medtronicPumpStatus.batteryRemaining?.toDouble() ?: 100.0), 25, 10)
+        val batteryWarningValue = medtronicPumpStatus.batteryRemaining?.toDouble()
+            ?: if (medtronicPumpStatus.batteryStatusType == BatteryStatusDTO.BatteryStatusType.Low) 0.0 else 100.0
+        warnColors.setColorInverse(binding.pumpStateBattery, batteryWarningValue, 25, 10)
 
         // reservoir
-        binding.reservoir.text = rh.gs(app.aaps.core.ui.R.string.reservoir_value, medtronicPumpStatus.reservoirRemainingUnits, medtronicPumpStatus.reservoirFullUnits)
-        warnColors.setColorInverse(binding.reservoir, medtronicPumpStatus.reservoirRemainingUnits, 50, 20)
+        if (medtronicPumpStatus.reservoirStatusInitialized) {
+            binding.reservoir.text = rh.gs(app.aaps.core.ui.R.string.reservoir_value, medtronicPumpStatus.reservoirRemainingUnits, medtronicPumpStatus.reservoirFullUnits)
+            warnColors.setColorInverse(binding.reservoir, medtronicPumpStatus.reservoirRemainingUnits, 50, 20)
+        } else {
+            binding.reservoir.text = rh.gs(app.aaps.core.ui.R.string.unknown)
+        }
 
         medtronicPumpPlugin.rileyLinkService?.verifyConfiguration()
         binding.errors.text = medtronicPumpStatus.errorInfo
@@ -357,9 +422,14 @@ class MedtronicFragment : DaggerFragment() {
             binding.rlBatteryState.visibility = View.VISIBLE
             binding.rlBatteryLayout.visibility = View.VISIBLE
             binding.rlBatterySemicolon.visibility = View.VISIBLE
-            binding.rlBatteryState.text =
-                if (rileyLinkServiceData.batteryLevel == null) " ?"
-                else "{fa-battery-${rileyLinkServiceData.batteryLevel!! / 25}}  ${rileyLinkServiceData.batteryLevel}%"
+            binding.rlBatteryState.text = rileyLinkServiceData.batteryLevel?.let { percent ->
+                val batteryText = "{fa-battery-${percent / 25}}  $percent%"
+                val elapsedMillis = if (rileyLinkServiceData.isOrange) {
+                    rileyLinkServiceData.rileyLinkAddress?.let(orangeLinkBatteryCycle::elapsedSinceFull)
+                } else null
+                val elapsedHours = elapsedMillis?.let { T.msecs(it).hours() }
+                if (elapsedHours == null) batteryText else "$batteryText · ${elapsedHours / 24}d${elapsedHours % 24}h"
+            } ?: " ?"
         } else {
             binding.rlBatteryView.visibility = View.GONE
             binding.rlBatteryLabel.visibility = View.GONE

@@ -1,6 +1,9 @@
 package app.aaps.ui.dialogs
 
+import androidx.fragment.app.FragmentActivity
+import app.aaps.core.interfaces.pump.BolusPreparation
 import android.content.Context
+import app.aaps.core.objects.extensions.reportBolusFailure
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -38,6 +41,7 @@ import app.aaps.core.keys.IntKey
 import app.aaps.core.keys.UnitDoubleKey
 import app.aaps.core.objects.constraints.ConstraintObject
 import app.aaps.core.objects.extensions.formatColor
+import app.aaps.core.ui.dialogs.BolusConfirmation
 import app.aaps.core.ui.dialogs.OKDialog
 import app.aaps.core.ui.extensions.toVisibility
 import app.aaps.core.ui.toast.ToastUtils
@@ -75,6 +79,7 @@ class InsulinDialog : DialogFragmentWithDate() {
 
     private var queryingProtection = false
     private val disposable = CompositeDisposable()
+    private var bolusPreparation: AutoCloseable? = null
     private var _binding: DialogInsulinBinding? = null
 
     // This property is only valid between onCreateView and onDestroyView.
@@ -120,6 +125,7 @@ class InsulinDialog : DialogFragmentWithDate() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        bolusPreparation = (activePlugin.activePump as? BolusPreparation)?.prepareForBolus()
 
         val pump = activePlugin.activePump
         if (config.AAPSCLIENT) {
@@ -182,6 +188,8 @@ class InsulinDialog : DialogFragmentWithDate() {
     }
 
     override fun onDestroyView() {
+        bolusPreparation?.close()
+        bolusPreparation = null
         super.onDestroyView()
         disposable.clear()
         _binding = null
@@ -189,13 +197,30 @@ class InsulinDialog : DialogFragmentWithDate() {
 
     override fun submit(): Boolean {
         if (_binding == null) return false
-        val pumpDescription = activePlugin.activePump.pumpDescription
+        val host = activity ?: return false
         val insulin = SafeParse.stringToDouble(binding.amount.text)
-        val insulinAfterConstraints = constraintChecker.applyBolusConstraints(ConstraintObject(insulin, aapsLogger)).value()
+        val recordOnly = binding.recordOnly.isChecked
+        fun constrainedInsulin() = constraintChecker.applyBolusConstraints(ConstraintObject(insulin, aapsLogger)).value()
+        val preview = constrainedInsulin()
+        return BolusConfirmation.prepare(host, commandQueue, preview, recordOnly) { confirmation ->
+            val finalInsulin = if (confirmation.givesInsulin) constrainedInsulin() else preview
+            if (finalInsulin <= 0.0) confirmation.releaseForRecord()
+            showActions(host, confirmation, insulin, finalInsulin, recordOnly)
+        }
+    }
+
+    private fun showActions(
+        activity: FragmentActivity,
+        confirmation: BolusConfirmation,
+        insulin: Double,
+        insulinAfterConstraints: Double,
+        recordOnlyChecked: Boolean
+    ) {
+        val pumpDescription = activePlugin.activePump.pumpDescription
+
         val actions: LinkedList<String?> = LinkedList()
         val units = profileFunction.getUnits()
         val unitLabel = if (units == GlucoseUnit.MMOL) rh.gs(app.aaps.core.ui.R.string.mmol) else rh.gs(app.aaps.core.ui.R.string.mgdl)
-        val recordOnlyChecked = binding.recordOnly.isChecked
         val eatingSoonChecked = binding.startEatingSoonTt.isChecked
 
         if (insulinAfterConstraints > 0) {
@@ -231,66 +256,64 @@ class InsulinDialog : DialogFragmentWithDate() {
             actions.add(rh.gs(app.aaps.core.ui.R.string.notes_label) + ": " + notes)
 
         if (insulinAfterConstraints > 0 || eatingSoonChecked) {
-            activity?.let { activity ->
-                OKDialog.showConfirmation(activity, rh.gs(app.aaps.core.ui.R.string.bolus), HtmlHelper.fromHtml(Joiner.on("<br/>").join(actions)), {
-                    if (eatingSoonChecked) {
-                        disposable += persistenceLayer.insertAndCancelCurrentTemporaryTarget(
-                            TT(
-                                timestamp = System.currentTimeMillis(),
-                                duration = TimeUnit.MINUTES.toMillis(eatingSoonTTDuration.toLong()),
-                                reason = TT.Reason.EATING_SOON,
-                                lowTarget = profileUtil.convertToMgdl(eatingSoonTT, profileFunction.getUnits()),
-                                highTarget = profileUtil.convertToMgdl(eatingSoonTT, profileFunction.getUnits())
-                            ),
-                            action = Action.TT, source = Sources.InsulinDialog,
-                            note = notes,
-                            listValues = listOf(
-                                ValueWithUnit.TETTReason(TT.Reason.EATING_SOON),
-                                ValueWithUnit.fromGlucoseUnit(eatingSoonTT, units),
-                                ValueWithUnit.Minute(eatingSoonTTDuration)
-                            )
+            confirmation.showConfirmation(rh.gs(app.aaps.core.ui.R.string.bolus), HtmlHelper.fromHtml(Joiner.on("<br/>").join(actions)), {
+                val confirmedAt = System.currentTimeMillis()
+                fun startEatingSoonTarget() {
+                    if (!eatingSoonChecked) return
+                    disposable += persistenceLayer.insertAndCancelCurrentTemporaryTarget(
+                        TT(
+                            timestamp = confirmedAt,
+                            duration = TimeUnit.MINUTES.toMillis(eatingSoonTTDuration.toLong()),
+                            reason = TT.Reason.EATING_SOON,
+                            lowTarget = profileUtil.convertToMgdl(eatingSoonTT, profileFunction.getUnits()),
+                            highTarget = profileUtil.convertToMgdl(eatingSoonTT, profileFunction.getUnits())
+                        ),
+                        action = Action.TT, source = Sources.InsulinDialog,
+                        note = notes,
+                        listValues = listOf(
+                            ValueWithUnit.TETTReason(TT.Reason.EATING_SOON),
+                            ValueWithUnit.fromGlucoseUnit(eatingSoonTT, units),
+                            ValueWithUnit.Minute(eatingSoonTTDuration)
+                        )
+                    ).subscribe()
+                }
+                submitInsulinAndTarget(insulinAfterConstraints, recordOnlyChecked, ::startEatingSoonTarget) {
+                    val detailedBolusInfo = DetailedBolusInfo()
+                    detailedBolusInfo.eventType = TE.Type.CORRECTION_BOLUS
+                    detailedBolusInfo.insulin = insulinAfterConstraints
+                    detailedBolusInfo.context = activity
+                    detailedBolusInfo.notes = notes
+                    detailedBolusInfo.timestamp = time
+                    if (recordOnlyChecked) {
+                        disposable += persistenceLayer.insertOrUpdateBolus(
+                            bolus = detailedBolusInfo.createBolus(),
+                            action = Action.BOLUS,
+                            source = Sources.InsulinDialog,
+                            note = rh.gs(app.aaps.core.ui.R.string.record) + if (notes.isNotEmpty()) ": $notes" else ""
                         ).subscribe()
-                    }
-                    if (insulinAfterConstraints > 0) {
-                        val detailedBolusInfo = DetailedBolusInfo()
-                        detailedBolusInfo.eventType = TE.Type.CORRECTION_BOLUS
-                        detailedBolusInfo.insulin = insulinAfterConstraints
-                        detailedBolusInfo.context = context
-                        detailedBolusInfo.notes = notes
-                        detailedBolusInfo.timestamp = time
-                        if (recordOnlyChecked) {
-                            disposable += persistenceLayer.insertOrUpdateBolus(
-                                bolus = detailedBolusInfo.createBolus(),
-                                action = Action.BOLUS,
-                                source = Sources.InsulinDialog,
-                                note = rh.gs(app.aaps.core.ui.R.string.record) + if (notes.isNotEmpty()) ": $notes" else ""
-                            ).subscribe()
-                            if (timeOffset == 0)
-                                automation.removeAutomationEventBolusReminder()
-                        } else {
-                            uel.log(
-                                Action.BOLUS, Sources.InsulinDialog,
-                                notes,
-                                ValueWithUnit.Insulin(insulinAfterConstraints)
-                            )
-                            commandQueue.bolus(detailedBolusInfo, object : Callback() {
-                                override fun run() {
-                                    if (!result.success) {
-                                        uiInteraction.runAlarm(result.comment, rh.gs(app.aaps.core.ui.R.string.treatmentdeliveryerror), app.aaps.core.ui.R.raw.boluserror)
-                                    } else {
-                                        automation.removeAutomationEventBolusReminder()
-                                    }
+                        if (timeOffset == 0)
+                            automation.removeAutomationEventBolusReminder()
+                        true
+                    } else {
+                        uel.log(
+                            Action.BOLUS, Sources.InsulinDialog,
+                            notes,
+                            ValueWithUnit.Insulin(insulinAfterConstraints)
+                        )
+                        confirmation.enqueue(detailedBolusInfo, object : Callback() {
+                            override fun run() {
+                                if (!result.success) {
+                                    uiInteraction.reportBolusFailure(result, rh, ctx)
+                                } else {
+                                    automation.removeAutomationEventBolusReminder()
                                 }
-                            })
-                        }
+                            }
+                        })
                     }
-                })
-            }
+                }
+            })
         } else
-            activity?.let { activity ->
-                OKDialog.show(activity, rh.gs(app.aaps.core.ui.R.string.bolus), rh.gs(app.aaps.core.ui.R.string.no_action_selected))
-            }
-        return true
+            OKDialog.show(activity, rh.gs(app.aaps.core.ui.R.string.bolus), rh.gs(app.aaps.core.ui.R.string.no_action_selected))
     }
 
     override fun onResume() {
@@ -307,5 +330,15 @@ class InsulinDialog : DialogFragmentWithDate() {
                 protectionCheck.queryProtection(activity, ProtectionCheck.Protection.BOLUS, { queryingProtection = false }, cancelFail, cancelFail)
             }
         }
+    }
+}
+
+/** A target paired with delivery follows queue acceptance. Target-only and historical entries retain their order. */
+internal fun submitInsulinAndTarget(insulin: Double, recordOnly: Boolean, startTarget: () -> Unit, submitInsulin: () -> Boolean) {
+    if (!recordOnly && insulin > 0.0) {
+        if (submitInsulin()) startTarget()
+    } else {
+        startTarget()
+        if (insulin > 0.0) submitInsulin()
     }
 }

@@ -12,7 +12,9 @@ object BolusProgressData {
      * @param isSMB true for SMB bolus
      * @param id ID from DetailedBolusInfo for bolus identification. Progress updates with different ID are ignored
      */
-    fun set(insulin: Double, isSMB: Boolean, id: Long) {
+    @Synchronized
+    fun set(insulin: Double, isSMB: Boolean, id: Long, sessionScoped: Boolean = false) {
+        this.sessionScoped = sessionScoped
         this.insulin = insulin
         this.isSMB = isSMB
         this.id = id
@@ -22,6 +24,21 @@ object BolusProgressData {
         status = ""
         wearStatus = ""
         percent = 0
+    }
+
+    /** Opted in by Medtronic only. The monitor protects short UI state changes, never pump I/O. */
+    @Volatile var sessionScoped: Boolean = false
+        private set
+
+    @Synchronized
+    fun acceptsCompletion(id: Long, requireIdMatch: Boolean = false): Boolean =
+        !(sessionScoped || requireIdMatch) || this.id == id
+
+    @Synchronized
+    fun markEnded(id: Long, requireIdMatch: Boolean = false): Boolean {
+        if (!acceptsCompletion(id, requireIdMatch)) return false
+        bolusEnded = true
+        return true
     }
 
     /**
@@ -52,7 +69,7 @@ object BolusProgressData {
     var wearStatus = ""
     var percent = 0
 
-    var bolusEnded = false
+    @Volatile var bolusEnded = false
 
     /**
      * set to true if user press STOP button

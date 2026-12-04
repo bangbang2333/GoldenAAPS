@@ -3,6 +3,7 @@ package app.aaps.plugins.configuration
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -118,7 +119,9 @@ class AndroidPermissionImpl @Inject constructor(
                     validityCheck = { permissionNotGranted(activity, Manifest.permission.BLUETOOTH_CONNECT) || permissionNotGranted(activity, Manifest.permission.BLUETOOTH_SCAN) }
                 )
             else {
-                activity.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                val bluetoothAdapter = (activity.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+                if (bluetoothAdapter?.isEnabled == false)
+                    activity.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
                 uiInteraction.dismissNotification(Notification.PERMISSION_BT)
             }
     }

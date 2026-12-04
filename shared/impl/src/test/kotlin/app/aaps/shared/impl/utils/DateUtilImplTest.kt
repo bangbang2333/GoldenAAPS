@@ -1377,11 +1377,11 @@ class DateUtilImplTest {
                 app.aaps.core.interfaces.R.string.minago_long -> "${args.firstOrNull() ?: ""} minutes ago"
                 app.aaps.core.interfaces.R.string.secago -> "${args.firstOrNull() ?: ""} sec ago"
                 app.aaps.core.interfaces.R.string.hoursago -> {
-                    val hours = when (val arg = args.firstOrNull()) {
-                        is Double -> arg.toLong()
-                        is Long -> arg
-                        else -> 0L
-                    }
+                    // The real resource uses %1$.1f, so accepting Long here would hide
+                    // the IllegalFormatConversionException seen on Android at runtime.
+                    val hours = requireNotNull(args.firstOrNull() as? Double) {
+                        "hoursago requires a floating-point argument"
+                    }.toLong()
                     "${hours} hours ago"
                 }
                 app.aaps.core.interfaces.R.string.days_ago_round,

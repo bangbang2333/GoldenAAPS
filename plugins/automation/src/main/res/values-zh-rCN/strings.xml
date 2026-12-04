@@ -114,4 +114,39 @@
     <string name="autotune_run_cancelled">检测到另一次自动调试运行，本次运行已取消</string>
     <!--    Steps count-->
     <!--    SMB mode-->
+
+    <!-- Chinese translations synchronized from official Crowdin dev resources. -->
+    <string name="autotune_profile_name">自动调整配置文件 %1$s</string>
+    <string name="autotune_run_without_autoswitch">无需切换配置文件即可运行自动调谐</string>
+    <string name="changeSmbState">启用/禁用 SMB</string>
+    <string name="changeSmbTo">将 SMB 更改为 %1$s</string>
+    <string name="error_setting_reminder">设置未来提醒时出错</string>
+    <string name="export_settings_short">治疗中的文字：</string>
+    <string name="exportsettings_message">设置导出：%1$s</string>
+    <string name="newSmbMode">新的 SMB 模式：</string>
+    <string name="off">关</string>
+    <string name="on">开</string>
+    <string name="stop_processing">停止处理</string>
+    <string name="time_to_eat">吃饭时间到了！\n请运行大剂量向导，然后进行计算。</string>
+    <string name="triggerCannulaAgeDesc">管路使用时间 %1$s %2$.1f 小时</string>
+    <string name="triggerCannulaAgeLabel">管路使用时间</string>
+    <string name="triggerHeartRate">心率</string>
+    <string name="triggerHeartRateDesc">HR %1$s %2$.0f</string>
+    <string name="triggerInsulinAgeDesc">胰岛素使用时间 %1$s %2$.1f 小时</string>
+    <string name="triggerInsulinAgeLabel">胰岛素使用时间</string>
+    <string name="triggerPodChangeDesc">Pod 已激活</string>
+    <string name="triggerPodChangeLabel">Pod激活</string>
+    <string name="triggerPumpBatteryAgeDesc">泵电池使用时间 %1$s %2$.1f 小时</string>
+    <string name="triggerPumpBatteryAgeLabel">泵电池使用时间</string>
+    <string name="triggerPumpBatteryLevelDesc">泵电池电量 %1$s %2$.0f</string>
+    <string name="triggerPumpBatteryLevelLabel">泵电池电量</string>
+    <string name="triggerReservoirLevelDesc">储药器量%1$s %2$.0f</string>
+    <string name="triggerReservoirLevelLabel">储药器量</string>
+    <string name="triggerSensorAgeDesc">传感器使用时间 %1$s %2$.1f 小时</string>
+    <string name="triggerSensorAgeLabel">传感器使用时间</string>
+    <string name="triggerStepsCountDesc">每 %1$s 分钟 %2$s %3$.0f 的步数</string>
+    <string name="triggerStepsCountDropdownLabel">测量持续时间</string>
+    <string name="triggerStepsCountLabel">步数统计</string>
+    <string name="choose_from_map">从地图选择</string>
+    <string name="key_google_apis_android">AIzaSyDcZpDRMaGjdhihXp531cVYM6LkEL8KbgM</string>
 </resources>

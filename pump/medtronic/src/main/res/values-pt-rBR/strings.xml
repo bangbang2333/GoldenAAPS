@@ -82,7 +82,7 @@
     <string name="pump_time_updated">Hora da bomba actualizada</string>
     <string name="set_neutral_temps_title">Definir as basais temporárias neutras</string>
     <string name="set_neutral_temps_summary">Se ativado, cancelará uma basal temporária antes do final de cada hora. Este método pode ajudar a parar algumas bombas de alarmar/vibrar por uma hora.</string>
-    <string name="mdt_tbr_remaining">%1$.1f U/h (%2$d min restantes)</string>
+    <string name="mdt_tbr_remaining">%1$.2f U/h (%2$d min restantes)</string>
     <string name="invalid_history_data">Dados inválidos do histórico da bomba detectados. Abra nova solicitação e forneça logs.</string>
     <string name="riley_statistics">Status RL</string>
     <string name="medtronic_history_type">Tipo:</string>

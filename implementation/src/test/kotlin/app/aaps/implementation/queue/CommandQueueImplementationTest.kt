@@ -15,11 +15,15 @@ import app.aaps.core.interfaces.db.PersistenceLayer
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.plugin.ActivePlugin
 import app.aaps.core.interfaces.profile.ProfileFunction
+import app.aaps.core.interfaces.pump.BolusPreparation
+import app.aaps.core.interfaces.pump.BolusProgressData
 import app.aaps.core.interfaces.pump.DetailedBolusInfo
+import app.aaps.core.interfaces.pump.Pump
 import app.aaps.core.interfaces.pump.PumpEnactResult
 import app.aaps.core.interfaces.pump.PumpSync
 import app.aaps.core.interfaces.queue.Callback
 import app.aaps.core.interfaces.queue.Command
+import app.aaps.core.interfaces.queue.CommandQueue
 import app.aaps.core.interfaces.queue.CustomCommand
 import app.aaps.core.interfaces.resources.ResourceHelper
 import app.aaps.core.interfaces.rx.AapsSchedulers
@@ -58,6 +62,9 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import java.util.Calendar
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.inject.Provider
 
 class CommandQueueImplementationTest : TestBaseWithProfile() {
@@ -96,6 +103,8 @@ class CommandQueueImplementationTest : TestBaseWithProfile() {
         uiInteraction, persistenceLayer, decimalFormatter, pumpEnactResultProvider, jobName, workManager
     ) {
 
+        var elapsed = 1L
+        override fun confirmationClock() = elapsed
         override fun notifyAboutNewCommand(): Boolean = true
 
     }
@@ -124,6 +133,7 @@ class CommandQueueImplementationTest : TestBaseWithProfile() {
                 it.rxBus = rxBus
             }
             if (it is CommandSMBBolus) {
+                it.pumpEnactResultProvider = pumpEnactResultProvider
                 it.aapsLogger = aapsLogger
                 it.rh = rh
                 it.activePlugin = activePlugin
@@ -214,6 +224,8 @@ class CommandQueueImplementationTest : TestBaseWithProfile() {
         whenever(constraintChecker.applyBasalConstraints(anyOrNull(), anyOrNull())).thenReturn(rateConstraint)
         val percentageConstraint = ConstraintObject(0, aapsLogger)
         whenever(constraintChecker.applyBasalPercentConstraints(anyOrNull(), anyOrNull())).thenReturn(percentageConstraint)
+        whenever(rh.gs(app.aaps.core.ui.R.string.smb_paused_for_bolus)).thenReturn("SMB paused")
+        whenever(rh.gs(app.aaps.core.ui.R.string.bolus_confirmation_expired)).thenReturn("Confirmation expired")
         whenever(rh.gs(app.aaps.core.ui.R.string.connectiontimedout)).thenReturn("Connection timed out")
         whenever(rh.gs(app.aaps.core.ui.R.string.format_insulin_units)).thenReturn("%1\$.2f U")
         whenever(rh.gs(app.aaps.core.ui.R.string.goingtodeliver)).thenReturn("Going to deliver %1\$.2f U")
@@ -226,6 +238,138 @@ class CommandQueueImplementationTest : TestBaseWithProfile() {
             null
         }.whenever(workManager).enqueueUniqueWork(anyOrNull(), anyOrNull(), any<OneTimeWorkRequest>())
         whenever(infos.get()).thenReturn(emptyList())
+    }
+
+    private fun smbRequest() = DetailedBolusInfo().apply {
+        insulin = 0.1
+        bolusType = BS.Type.SMB
+        lastKnownBolusTime = persistenceLayer.getNewestBolus()!!.timestamp
+    }
+
+    private fun failureCallback(onFailure: () -> Unit) = object : Callback() {
+        override fun run() {
+            assertThat(result.success).isFalse()
+            assertThat(result.enacted).isFalse()
+            onFailure()
+        }
+    }
+
+    @Test fun waitingSmbIsDroppedOnceAndReadsArePreserved() {
+        var failures = 0
+        val smb = smbRequest()
+        assertThat(commandQueue.bolus(smb, failureCallback { failures++ })).isTrue()
+        commandQueue.readStatus("status", null)
+        val id = checkNotNull(commandQueue.beginBolusConfirmation())
+        assertThat(failures).isEqualTo(1)
+        assertThat(commandQueue.isInQueue(Command.CommandType.SMB_BOLUS)).isFalse()
+        assertThat(BolusProgressData.bolusEnded).isTrue()
+        assertThat(commandQueue.bolus(smbRequest(), failureCallback { failures++ })).isFalse()
+        assertThat(failures).isEqualTo(2)
+        assertThat(commandQueue.isInQueue(Command.CommandType.READSTATUS)).isTrue()
+        assertThat(commandQueue.tempBasalPercent(90, 30, true, validProfile, PumpSync.TemporaryBasalType.NORMAL, null)).isTrue()
+        commandQueue.endBolusConfirmation(id)
+        assertThat(commandQueue.bolus(smbRequest(), null)).isTrue()
+    }
+
+    private interface PreparedPump : Pump, BolusPreparation
+
+    @Test fun pickedSmbAndItsDeferredPhysicalProgressRefusePreparation() {
+        val smb = smbRequest()
+        assertThat(commandQueue.bolus(smb, null)).isTrue()
+        commandQueue.pickup()
+        assertThat(commandQueue.beginBolusConfirmation()).isNull()
+        assertThat(commandQueue.isRunning(Command.CommandType.SMB_BOLUS)).isTrue()
+        commandQueue.resetPerforming()
+        val pump = mock<PreparedPump>()
+        whenever(activePlugin.activePump).thenReturn(pump)
+        whenever(pump.isBolusProgressActive(smb.id)).thenReturn(true, false)
+        assertThat(commandQueue.beginBolusConfirmation()).isNull()
+        assertThat(commandQueue.beginBolusConfirmation()).isNotNull()
+    }
+
+    @Test fun pausesOverlapCancelAndExpireAtExactlyTwoMinutes() {
+        val queue = commandQueue as CommandQueueMocked
+        val first = checkNotNull(queue.beginBolusConfirmation())
+        val second = checkNotNull(queue.beginBolusConfirmation())
+        assertThat(first).isNotEqualTo(second)
+        queue.endBolusConfirmation(first)
+        assertThat(queue.handOverBolusConfirmation(first)).isFalse()
+        queue.elapsed += CommandQueue.BOLUS_CONFIRMATION_MS - 1
+        assertThat(queue.isSmbPaused()).isTrue()
+        queue.elapsed++
+        assertThat(queue.handOverBolusConfirmation(second)).isFalse()
+        assertThat(queue.bolusForConfirmation(second, DetailedBolusInfo().apply { insulin = 0.2 }, null)).isFalse()
+        assertThat(queue.size()).isEqualTo(0)
+        assertThat(queue.isSmbPaused()).isFalse()
+    }
+
+    @Test fun handoverIsSingleUseAndExpiresAtTenSeconds() {
+        val queue = commandQueue as CommandQueueMocked
+        whenever(constraintChecker.applyBolusConstraints(any())).thenAnswer { it.arguments[0] }
+        val old = checkNotNull(queue.beginBolusConfirmation())
+        val dose = DetailedBolusInfo().apply { insulin = 0.2 }
+        assertThat(queue.handOverBolusConfirmation(old)).isTrue()
+        assertThat(queue.handOverBolusConfirmation(old)).isFalse()
+        queue.elapsed += CommandQueue.BOLUS_HAND_OVER_MS
+        assertThat(queue.bolusForConfirmation(old, dose, null)).isFalse()
+        val id = checkNotNull(queue.beginBolusConfirmation())
+        assertThat(queue.handOverBolusConfirmation(id)).isTrue()
+        queue.elapsed += CommandQueue.BOLUS_HAND_OVER_MS - 1
+        assertThat(queue.bolusForConfirmation(id, dose, null)).isTrue()
+        assertThat(queue.bolusForConfirmation(id, dose, null)).isFalse()
+        assertThat(queue.bolus(smbRequest(), null)).isFalse()
+        assertThat(queue.beginBolusConfirmation()).isNull()
+        assertThat(queue.size()).isEqualTo(1)
+    }
+
+    @Test fun zeroInsulinCannotUseAHandoverToEnqueueAPumpCommand() {
+        val id = checkNotNull(commandQueue.beginBolusConfirmation())
+        assertThat(commandQueue.handOverBolusConfirmation(id)).isTrue()
+        assertThat(commandQueue.bolusForConfirmation(id, DetailedBolusInfo().apply { carbs = 15.0 }, null)).isFalse()
+        assertThat(commandQueue.size()).isEqualTo(0)
+        assertThat(commandQueue.isSmbPaused()).isFalse()
+    }
+
+    @Test fun competingPickupAndPauseHaveExactlyOneWinner() {
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            repeat(32) {
+                var failures = 0
+                assertThat(commandQueue.bolus(smbRequest(), failureCallback { failures++ })).isTrue()
+                val start = CountDownLatch(1)
+                val prepare = pool.submit<Long?> { start.await(); commandQueue.beginBolusConfirmation() }
+                val pickup = pool.submit { start.await(); commandQueue.pickup() }
+                start.countDown()
+                val id = prepare.get(3, TimeUnit.SECONDS)
+                pickup.get(3, TimeUnit.SECONDS)
+                assertThat(commandQueue.isRunning(Command.CommandType.SMB_BOLUS)).isEqualTo(id == null)
+                assertThat(failures).isEqualTo(if (id == null) 0 else 1)
+                id?.let(commandQueue::endBolusConfirmation)
+                commandQueue.resetPerforming()
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun concurrentSmbAdmissionCannotPassAPreparation() {
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            repeat(32) {
+                val start = CountDownLatch(1)
+                val failures = java.util.concurrent.atomic.AtomicInteger()
+                val admission = pool.submit<Boolean> { start.await(); commandQueue.bolus(smbRequest(), failureCallback { failures.incrementAndGet() }) }
+                val prepare = pool.submit<Long?> { start.await(); commandQueue.beginBolusConfirmation() }
+                start.countDown()
+                admission.get(3, TimeUnit.SECONDS)
+                val id = checkNotNull(prepare.get(3, TimeUnit.SECONDS))
+                assertThat(commandQueue.size()).isEqualTo(0)
+                assertThat(failures.get()).isEqualTo(1)
+                commandQueue.endBolusConfirmation(id)
+            }
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     @Test
@@ -253,6 +397,57 @@ class CommandQueueImplementationTest : TestBaseWithProfile() {
         Thread.sleep(3000)
 
         assertThat(commandQueue.size()).isEqualTo(0)
+    }
+
+    @Test
+    fun manualBolusMovesAheadOfPendingReadsButNotWrites() {
+        commandQueue.readStatus("scheduled refresh", null)
+        commandQueue.tempBasalAbsolute(0.0, 30, true, validProfile, PumpSync.TemporaryBasalType.NORMAL, null)
+        commandQueue.loadHistory(0, null)
+
+        commandQueue.bolus(DetailedBolusInfo(), null)
+
+        assertThat(commandQueue.isInQueue(Command.CommandType.BOLUS)).isTrue()
+        commandQueue.pickup()
+        assertThat(commandQueue.performing?.commandType).isEqualTo(Command.CommandType.TEMPBASAL)
+        commandQueue.pickup()
+        assertThat(commandQueue.performing?.commandType).isEqualTo(Command.CommandType.BOLUS)
+        commandQueue.pickup()
+        assertThat(commandQueue.performing?.commandType).isEqualTo(Command.CommandType.READSTATUS)
+        commandQueue.pickup()
+        assertThat(commandQueue.performing?.commandType).isEqualTo(Command.CommandType.LOAD_HISTORY)
+    }
+
+    @Test
+    fun optedInPumpMovesTempBasalAheadOfPendingBackgroundReads() {
+        testPumpPlugin.prioritizeTreatmentCommands = true
+        commandQueue.readStatus("scheduled refresh", null)
+        commandQueue.loadHistory(0, null)
+
+        commandQueue.tempBasalAbsolute(0.0, 30, true, validProfile, PumpSync.TemporaryBasalType.NORMAL, null)
+
+        commandQueue.pickup()
+        assertThat(commandQueue.performing?.commandType).isEqualTo(Command.CommandType.TEMPBASAL)
+        commandQueue.pickup()
+        assertThat(commandQueue.performing?.commandType).isEqualTo(Command.CommandType.READSTATUS)
+        commandQueue.pickup()
+        assertThat(commandQueue.performing?.commandType).isEqualTo(Command.CommandType.LOAD_HISTORY)
+    }
+
+    @Test
+    fun nonOptedInPumpKeepsTempBasalBehindPendingBackgroundReads() {
+        testPumpPlugin.prioritizeTreatmentCommands = false
+        commandQueue.readStatus("scheduled refresh", null)
+        commandQueue.loadHistory(0, null)
+
+        commandQueue.tempBasalAbsolute(0.0, 30, true, validProfile, PumpSync.TemporaryBasalType.NORMAL, null)
+
+        commandQueue.pickup()
+        assertThat(commandQueue.performing?.commandType).isEqualTo(Command.CommandType.READSTATUS)
+        commandQueue.pickup()
+        assertThat(commandQueue.performing?.commandType).isEqualTo(Command.CommandType.LOAD_HISTORY)
+        commandQueue.pickup()
+        assertThat(commandQueue.performing?.commandType).isEqualTo(Command.CommandType.TEMPBASAL)
     }
 
     @Test

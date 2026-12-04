@@ -1,0 +1,28 @@
+<objectAnimator xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="2800"
+    android:interpolator="@android:interpolator/linear"
+    android:propertyName="fillAlpha"
+    android:repeatCount="-1">
+
+    <propertyValuesHolder android:propertyName="fillAlpha">
+        <keyframe
+            android:fraction="0"
+            android:value="0.05" />
+        <keyframe
+            android:fraction="0.18"
+            android:value="1" />
+        <keyframe
+            android:fraction="0.34"
+            android:value="0.18" />
+        <keyframe
+            android:fraction="0.58"
+            android:value="0.92" />
+        <keyframe
+            android:fraction="0.76"
+            android:value="0.12" />
+        <keyframe
+            android:fraction="1"
+            android:value="0.05" />
+    </propertyValuesHolder>
+
+</objectAnimator>

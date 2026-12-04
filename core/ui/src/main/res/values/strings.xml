@@ -690,4 +690,7 @@
 
     <!--    Playback-->
     <string name="audio_playback_attribution">"AAPS plays audio"</string>
+    <string name="smb_paused_for_bolus">SMB paused while confirming a bolus.</string>
+    <string name="bolus_already_in_progress">A bolus is in progress. Wait for it to finish, then confirm again.</string>
+    <string name="bolus_confirmation_expired">This bolus confirmation has expired. Calculate and confirm again.</string>
 </resources>

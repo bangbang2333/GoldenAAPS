@@ -21,6 +21,7 @@ import app.aaps.pump.common.sync.PumpSyncStorage
 import app.aaps.pump.medtronic.R
 import app.aaps.pump.medtronic.comm.history.pump.MedtronicPumpHistoryDecoder
 import app.aaps.pump.medtronic.comm.history.pump.PumpHistoryEntry
+import app.aaps.pump.medtronic.comm.history.pump.PumpHistoryReadFailure
 import app.aaps.pump.medtronic.comm.history.pump.PumpHistoryEntryType
 import app.aaps.pump.medtronic.comm.history.pump.PumpHistoryResult
 import app.aaps.pump.medtronic.data.dto.BasalProfile
@@ -64,10 +65,17 @@ class MedtronicHistoryData @Inject constructor(
     private val pumpSync: PumpSync,
     private val pumpSyncStorage: PumpSyncStorage,
     private val uiInteraction: UiInteraction,
-    private val profileUtil: ProfileUtil
+    private val profileUtil: ProfileUtil,
+    private val bolusReconciler: MedtronicBolusReconciler
 ) {
 
     val allHistory: MutableList<PumpHistoryEntry> = mutableListOf()
+    @Volatile var lastHistoryReadSucceeded: Boolean? = null
+        private set
+    @Volatile var lastHistoryReadFailure: PumpHistoryReadFailure? = null
+        private set
+    @Volatile var historyReadInProgress: Boolean = false
+        private set
     private var allPumpIds: MutableSet<Long> = mutableSetOf()
     private var newHistory: MutableList<PumpHistoryEntry> = mutableListOf()
     private var isInit = false
@@ -75,6 +83,32 @@ class MedtronicHistoryData @Inject constructor(
     private var pumpTime: ClockDTO? = null
     private var lastIdUsed: Long = 0
     private var gson: Gson = GsonBuilder().excludeFieldsWithoutExposeAnnotation().create()
+
+    fun updateHistoryReadStatus(succeeded: Boolean, failure: PumpHistoryReadFailure? = null) {
+        lastHistoryReadSucceeded = succeeded
+        lastHistoryReadFailure = if (succeeded) null else failure
+    }
+
+    fun setHistoryReadInProgress(inProgress: Boolean) {
+        historyReadInProgress = inProgress
+    }
+
+    fun repairApprovedDuplicateBoluses() {
+        bolusReconciler.repairApprovedIncident(medtronicPumpStatus.pumpType, medtronicPumpStatus.serialNumber)
+    }
+
+    /** In-memory decoded history and pump ids are meaningful only for one physical pump. */
+    @Synchronized
+    fun resetForPumpChange() {
+        allHistory.clear()
+        allPumpIds.clear()
+        newHistory.clear()
+        isInit = true
+        pumpTime = null
+        lastIdUsed = 0L
+        lastHistoryReadSucceeded = null
+        lastHistoryReadFailure = null
+    }
 
     /**
      * Add New History entries
@@ -589,8 +623,6 @@ class MedtronicHistoryData @Inject constructor(
 
     private fun processBolusEntries(entryList: MutableList<PumpHistoryEntry>) {
 
-        val boluses = pumpSyncStorage.getBoluses()
-
         for (bolus in entryList) {
 
             val bolusDTO = bolus.decodedData["Object"] as BolusDTO
@@ -608,58 +640,17 @@ class MedtronicHistoryData @Inject constructor(
 
             val deliveredAmount: Double = if (multiWave) bolusDTO.immediateAmount!! else bolusDTO.deliveredAmount
 
-            var temporaryId: Long? = null
-
             if (!multiWave) {
-                @Suppress("Unchecked_Cast")
-                val entryWithTempId = findDbEntry(bolus, boluses as MutableList<PumpDbEntry>) as PumpDbEntryBolus?
-
-                aapsLogger.debug(LTag.PUMP, "DD: entryWithTempId=$entryWithTempId")
-
-                if (entryWithTempId != null) {
-                    //aapsLogger.debug(LTag.PUMP, String.format("DD: entryWithTempId.bolusData=%s", if (entryWithTempId.bolusData == null) "null" else entryWithTempId.bolusData))
-
-                    temporaryId = entryWithTempId.temporaryId
-                    pumpSyncStorage.removeBolusWithTemporaryId(temporaryId)
-                    boluses.remove(entryWithTempId)
-                    //type = entryWithTempId.bolusType
-                }
-            }
-
-            if (temporaryId != null) {
-                val result = pumpSync.syncBolusWithTempId(
-                    timestamp = tryToGetByLocalTime(bolus.atechDateTime),
-                    amount = deliveredAmount,
-                    temporaryId = temporaryId,
-                    type = null,
-                    pumpId = bolus.pumpId,
-                    pumpType = medtronicPumpStatus.pumpType,
-                    pumpSerial = medtronicPumpStatus.serialNumber
-                )
-
-                aapsLogger.debug(
-                    LTag.PUMP, String.format(
-                        Locale.ENGLISH, "syncBolusWithTempId [date=%d, temporaryId=%d, pumpId=%d, insulin=%.2f, pumpSerial=%s] - Result: %b",
-                        bolus.atechDateTime, temporaryId, bolus.pumpId, deliveredAmount,
-                        medtronicPumpStatus.serialNumber, result
-                    )
+                val timestamp = tryToGetByLocalTime(bolus.atechDateTime)
+                bolusReconciler.reconcile(
+                    bolus.pumpId, timestamp, timestamp + (pumpTime?.timeDifference ?: 0) * 1000L,
+                    bolusDTO.requestedAmount, deliveredAmount, medtronicPumpStatus.pumpType, medtronicPumpStatus.serialNumber
                 )
             } else {
-                val result = pumpSync.syncBolusWithPumpId(
-                    timestamp = tryToGetByLocalTime(bolus.atechDateTime),
-                    amount = deliveredAmount,
-                    type = null,
-                    pumpId = bolus.pumpId,
-                    pumpType = medtronicPumpStatus.pumpType,
-                    pumpSerial = medtronicPumpStatus.serialNumber
-                )
-
-                aapsLogger.debug(
-                    LTag.PUMP, String.format(
-                        Locale.ENGLISH, "syncBolusWithPumpId [date=%d, pumpId=%d, insulin=%.2f, pumpSerial=%s] - Result: %b",
-                        bolus.atechDateTime, bolus.pumpId, deliveredAmount,
-                        medtronicPumpStatus.serialNumber, result
-                    )
+                // Extended/multiwave behavior is unchanged by the normal-bolus repair.
+                pumpSync.syncBolusWithPumpId(
+                    tryToGetByLocalTime(bolus.atechDateTime), deliveredAmount, null, bolus.pumpId,
+                    medtronicPumpStatus.pumpType, medtronicPumpStatus.serialNumber
                 )
             }
 
@@ -721,7 +712,13 @@ class MedtronicHistoryData @Inject constructor(
         } else {
             if (oneMoreEntryFromHistory != null) {
                 val tbrPrev = oneMoreEntryFromHistory.getDecodedDataEntry("Object") as TempBasalPair
-                if (tbrPrev.isZeroTBR) {  // if we had Zero TBR in last previous TBR, then we need to limit it, so we need to process it too
+                val secondsUntilFirstNewEntry = DateTimeUtil.getATechDateDifferenceAsSeconds(
+                    oneMoreEntryFromHistory.atechDateTime,
+                    entryList.first().atechDateTime
+                )
+                if (secondsUntilFirstNewEntry in 1 until (tbrPrev.durationMinutes * 60)) {
+                    // Set/Edit replaces the active TBR even when no separate cancel record exists.
+                    // Reprocess the overlapping predecessor so its stored duration is capped.
                     entryList.add(0, oneMoreEntryFromHistory)
                 }
             }
@@ -888,33 +885,22 @@ class MedtronicHistoryData @Inject constructor(
             processList.add(processDTO)
         }
 
-        var previousItem: TempBasalProcessDTO? = null
         val removalList: MutableList<TempBasalProcessDTO> = arrayListOf()
 
-        // fix for Zero TBRs
-        for (tempBasalProcessDTO in processList) {
-            if (previousItem != null) {
-
-                val pheEnd = PumpHistoryEntry()
-                pheEnd.atechDateTime = DateTimeUtil.getATDWithAddedSeconds(tempBasalProcessDTO.itemOne.atechDateTime, -2)
-                pheEnd.addDecodedData("Object", TempBasalPair(0.0, false, 0))
-
+        // A later Set/Edit TBR ends every earlier active TBR, not only a 0 U/h TBR. The 512/712
+        // history often has no separate cancel entry for an edit, so use the next TBR start as the
+        // end only when it occurs before the predecessor's planned end.
+        for (index in 0 until processList.lastIndex) {
+            val previousItem = processList[index]
+            if (previousItem.itemTwo == null) {
                 val initialDuration = previousItem.durationAsSeconds
-
-                previousItem.itemTwo = pheEnd
+                previousItem.itemTwo = processList[index + 1].itemOne
 
                 if (previousItem.durationAsSeconds <= 0) {
-                    // if we have duration of 0 or less, then we have invalid entry which needs to be removed
                     removalList.add(previousItem)
                 } else if (previousItem.durationAsSeconds > initialDuration) {
-                    // if duration with last item is longer than planned TBR duration we remove previous item and leave original duration
                     previousItem.itemTwo = null
                 }
-
-                previousItem = null
-            }
-            if (tempBasalProcessDTO.itemOneTbr!!.isZeroTBR && tempBasalProcessDTO.itemTwo == null) {
-                previousItem = tempBasalProcessDTO
             }
         }
 
@@ -1341,6 +1327,7 @@ class MedtronicHistoryData @Inject constructor(
             aapsLogger.debug(LTag.PUMP, "processLastBasalProfileChange. item found, setting new basalProfileLocally: $newProfile")
             val basalProfile = newProfile.decodedData["Object"] as BasalProfile
             mdtPumpStatus.basalsByHour = basalProfile.getProfilesByHour(pumpType)
+            mdtPumpStatus.basalsByHalfHour = basalProfile.getProfilesByHalfHour(pumpType)
         }
     }
 

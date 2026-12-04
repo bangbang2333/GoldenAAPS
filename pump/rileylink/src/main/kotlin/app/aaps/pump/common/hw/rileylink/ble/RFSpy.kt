@@ -10,6 +10,7 @@ import app.aaps.core.utils.StringUtil.fromBytes
 import app.aaps.core.utils.pump.ByteUtil.concat
 import app.aaps.core.utils.pump.ByteUtil.shortHexString
 import app.aaps.core.utils.pump.ThreadUtil.sig
+import app.aaps.pump.common.events.EventRileyLinkBatteryLevelChanged
 import app.aaps.pump.common.hw.rileylink.RileyLinkUtil
 import app.aaps.pump.common.hw.rileylink.ble.command.RileyLinkCommand
 import app.aaps.pump.common.hw.rileylink.ble.command.SendAndListen
@@ -63,6 +64,7 @@ class RFSpy @Inject constructor(
     private var bleVersion: String? = null // We don't use it so no need of sophisticated logic
     private var currentFrequencyMHz: Double? = null
     private var nextBatteryCheck: Long = 0
+    private val commandSession = RFSpyCommandSession()
 
     fun getBLEVersionCached(): String = bleVersion ?: "UNKNOWN"
 
@@ -70,12 +72,13 @@ class RFSpy @Inject constructor(
     // Starts an async task to read when data is available
     fun startReader() {
         rileyLinkBle.registerRadioResponseCountNotification { this.newDataIsAvailable() }
+        rileyLinkBle.registerConnectionInvalidatedNotification { reader.interruptPendingPoll() }
         reader.start()
     }
 
     // Here should go generic RL initialisation + protocol adjustments depending on
     // firmware version
-    fun initializeRileyLink() {
+    fun initializeRileyLink() = commandSession.run {
         bleVersion = getVersion()
         val cc1110Version = getCC1110Version()
         rileyLinkServiceData.versionCC110 = cc1110Version
@@ -96,7 +99,9 @@ class RFSpy @Inject constructor(
         reader.newDataIsAvailable()
     }
 
-    fun retrieveBatteryLevel(): Int? {
+    fun retrieveBatteryLevel(): Int? = commandSession.run { retrieveBatteryLevelLocked() }
+
+    private fun retrieveBatteryLevelLocked(): Int? {
         val result = rileyLinkBle.readCharacteristicBlocking(batteryServiceUUID, batteryLevelUUID)
         if (result.resultCode == BLECommOperationResult.RESULT_SUCCESS) {
             result.value?.let {
@@ -116,7 +121,9 @@ class RFSpy @Inject constructor(
 
     // This gets the version from the BLE113, not from the CC1110.
     // I.e., this gets the version from the BLE interface, not from the radio.
-    fun getVersion(): String {
+    fun getVersion(): String = commandSession.run { getVersionLocked() }
+
+    private fun getVersionLocked(): String {
         val result = rileyLinkBle.readCharacteristicBlocking(radioServiceUUID, radioVersionUUID)
         if (result.resultCode == BLECommOperationResult.RESULT_SUCCESS) {
             val version = fromBytes(result.value)
@@ -157,6 +164,11 @@ class RFSpy @Inject constructor(
     }
 
     private fun writeToDataRaw(bytes: ByteArray, responseTimeoutMs: Int): ByteArray? {
+        val connectionGeneration = rileyLinkBle.currentConnectionGeneration()
+        if (!rileyLinkBle.isConnectionGenerationCurrent(connectionGeneration)) {
+            aapsLogger.warn(LTag.PUMPBTCOMM, "writeToData: GATT session is not ready before command")
+            return null
+        }
         SystemClock.sleep(1)
         // FIXME drain read queue?
         var junkInBuffer = reader.poll(0)
@@ -183,7 +195,12 @@ class RFSpy @Inject constructor(
             return null // will be a null (invalid) response
         }
 
-        return reader.poll(responseTimeoutMs)
+        val response = reader.poll(responseTimeoutMs)
+        if (!rileyLinkBle.isConnectionGenerationCurrent(connectionGeneration)) {
+            aapsLogger.warn(LTag.PUMPBTCOMM, "writeToData: discarded response from invalidated GATT session")
+            return null
+        }
+        return response
     }
 
     // The caller has to know how long the RFSpy will be busy with what was sent to it.
@@ -225,7 +242,7 @@ class RFSpy @Inject constructor(
     @JvmOverloads fun transmitThenReceive(
         pkt: RadioPacket, sendChannel: Byte, repeatCount: Byte, delayMs: Byte,
         listenChannel: Byte, timeoutMs: Int, retryCount: Byte, extendPreambleMs: Int = 0
-    ): RFSpyResponse? {
+    ): RFSpyResponse? = commandSession.run {
         val sendDelay = repeatCount * delayMs
         val receiveDelay = timeoutMs * (retryCount + 1)
 
@@ -240,7 +257,7 @@ class RFSpy @Inject constructor(
             updateBatteryLevel()
         }
 
-        return rfSpyResponse
+        rfSpyResponse
     }
 
     private fun updateBatteryLevel() {
@@ -248,6 +265,7 @@ class RFSpy @Inject constructor(
         nextBatteryCheck = System.currentTimeMillis() +
             (if (Optional.ofNullable<Int>(rileyLinkServiceData.batteryLevel).orElse(0) <= LOW_BATTERY_PERCENTAGE_THRESHOLD) LOW_BATTERY_BATTERY_CHECK_INTERVAL_MILLIS else DEFAULT_BATTERY_CHECK_INTERVAL_MILLIS)
 
+        rxBus.send(EventRileyLinkBatteryLevelChanged(rileyLinkServiceData.batteryLevel))
         // The Omnipod plugin reports the RL battery as the pump battery (as the Omnipod battery level is unknown)
         // So update overview when the battery level has been updated
         rxBus.send(EventRefreshOverview("RL battery level updated", false))
@@ -257,7 +275,7 @@ class RFSpy @Inject constructor(
         return writeToData(UpdateRegister(reg, `val`.toByte()), EXPECTED_MAX_BLUETOOTH_LATENCY_MS)
     }
 
-    fun setBaseFrequency(freqMHz: Double) {
+    fun setBaseFrequency(freqMHz: Double) = commandSession.run {
         val value = (freqMHz * 1000000 / ((RILEYLINK_FREQ_XTAL).toDouble() / 2.0.pow(16.0))).toInt()
         updateRegister(CC111XRegister.freq0, (value and 0xff).toByte().toInt())
         updateRegister(CC111XRegister.freq1, ((value shr 8) and 0xff).toByte().toInt())
@@ -347,7 +365,7 @@ class RFSpy @Inject constructor(
         return null
     }
 
-    fun setRileyLinkEncoding(encoding: RileyLinkEncodingType): RFSpyResponse? {
+    fun setRileyLinkEncoding(encoding: RileyLinkEncodingType): RFSpyResponse? = commandSession.run {
         val resp = writeToData(SetHardwareEncoding(encoding), EXPECTED_MAX_BLUETOOTH_LATENCY_MS)
 
         if (resp?.isOK() == true) {
@@ -355,7 +373,7 @@ class RFSpy @Inject constructor(
             rileyLinkUtil.encoding = encoding
         }
 
-        return resp
+        resp
     }
 
     @Suppress("SpellCheckingInspection", "LocalVariableName")
@@ -369,7 +387,7 @@ class RFSpy @Inject constructor(
     /**
      * Reset RileyLink Configuration (set all updateRegisters)
      */
-    fun resetRileyLinkConfiguration() {
+    fun resetRileyLinkConfiguration() = commandSession.run {
         currentFrequencyMHz?.let { setBaseFrequency(it) }
     }
 

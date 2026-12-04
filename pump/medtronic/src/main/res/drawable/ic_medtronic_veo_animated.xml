@@ -1,0 +1,14 @@
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_medtronic_veo">
+
+    <target
+        android:name="goldShimmer"
+        android:animation="@animator/medtronic_gold_shimmer" />
+    <target
+        android:name="goldShimmerCore"
+        android:animation="@animator/medtronic_gold_shimmer" />
+    <target
+        android:name="goldSparkles"
+        android:animation="@animator/medtronic_gold_sparkles" />
+
+</animated-vector>

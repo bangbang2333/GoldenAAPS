@@ -39,7 +39,6 @@ import app.aaps.core.keys.LongComposedKey
 import app.aaps.core.keys.StringKey
 import app.aaps.core.keys.UnitDoubleKey
 import app.aaps.core.keys.interfaces.Preferences
-import app.aaps.core.ui.extensions.runOnUiThread
 import app.aaps.core.ui.locale.LocaleHelper
 import app.aaps.core.utils.JsonHelper
 import app.aaps.database.persistence.CompatDBHelper
@@ -117,6 +116,9 @@ class MainApp : DaggerApplication() {
         super.onCreate()
 
         // Here should be everything injected
+        // Apply the persisted app theme before MainActivity is created. Applying it later
+        // recreates the activity once during every cold start.
+        themeSwitcherPlugin.setThemeMode()
         aapsLogger.debug("onCreate")
         ProcessLifecycleOwner.get().lifecycle.addObserver(processLifecycleListener.get())
         // Configure LeakCanary with Firebase reporting
@@ -151,7 +153,6 @@ class MainApp : DaggerApplication() {
         }
         disposable += compatDBHelper.dbChangeDisposable()
         registerActivityLifecycleCallbacks(activityMonitor)
-        runOnUiThread { themeSwitcherPlugin.setThemeMode() }
         aapsLogger.debug("Version: " + config.VERSION_NAME)
         aapsLogger.debug("BuildVersion: " + config.BUILD_VERSION)
         aapsLogger.debug("Remote: " + config.REMOTE)

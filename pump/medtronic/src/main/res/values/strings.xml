@@ -10,9 +10,11 @@
     <string name="medtronic_pump_type">Pump Type</string>
     <string name="medtronic_pump_frequency">Pump Frequency</string>
     <string name="medtronic_pump_bolus_delay">Delay before Bolus is started (s)</string>
+    <string name="medtronic_pump_bolus_delay_none">No delay (0 s)</string>
     <string name="medtronic_pump_max_bolus">Max Bolus on Pump (U)</string>
     <string name="medtronic_pump_max_basal">Max Basal on Pump (U/h)</string>
     <string name="medtronic_pump_encoding">Medtronic Encoding</string>
+    <string name="medtronic_pump_encoding_summary">Software encoding is handled by AAPS; hardware encoding is handled by compatible RileyLink firmware. Select the mode proven to work with your bridge. They are not interchangeable.</string>
     <string name="medtronic_custom_action_wake_and_tune">Wake and Tune Up</string>
     <string name="medtronic_custom_action_clear_bolus_block">Clear Bolus Block</string>
     <string name="medtronic_custom_action_reset_rileylink">Reset RileyLink Config</string>
@@ -61,13 +63,51 @@
     <string name="medtronic_cmd_set_profile_pattern_overflow">Profile set failed, because following patterns, have too big basal rate: %1$s</string>
     <string name="medtronic_cmd_bolus_could_not_be_delivered">Bolus could not be delivered.</string>
     <string name="medtronic_cmd_bolus_could_not_be_delivered_no_insulin">Bolus could not be delivered, because available insulin amount (%1$.2f) is less than bolus required (%2$.2f).</string>
+    <string name="medtronic_cmd_bolus_could_not_verify_reservoir">The reservoir amount has not been read from the pump. Refresh pump status before delivering a bolus.</string>
+    <string name="medtronic_cmd_bolus_request_expired">The bolus request expired while connecting to the pump. Review the current situation and submit it again if it is still needed.</string>
+    <string name="medtronic_cmd_bolus_blocked_pending_confirmation">A previous Medtronic bolus may already have been delivered and is still awaiting exact pump-history confirmation. No additional bolus was sent.</string>
+    <string name="medtronic_cmd_insulin_increase_blocked_pending_bolus">A previous Medtronic bolus is still unconfirmed. This command could increase insulin and was not sent. Zero or lower temporary basal safety actions remain available.</string>
+    <string name="medtronic_notification_bolus_delivery_uncertain">A Medtronic bolus may have been delivered, but its amount has not yet been confirmed in pump history. Do not repeat the bolus. AAPS is blocking additional insulin increases while allowing zero/lower temporary basal safety actions.</string>
+    <string name="medtronic_cmd_bolus_delivery_uncertain">The dose data was sent, but the pump acknowledgement was not received. Do not repeat the bolus. Check the pump and wait for pump history confirmation.</string>
+    <string name="medtronic_bolus_progress_checking_pump">Waking and verifying pump (dose not sent; cancellation available)…</string>
+    <string name="medtronic_bolus_progress_configured_delay">Pump is ready. Waiting for the configured extra delay (cancellation available)…</string>
+    <string name="medtronic_bolus_cancel_send_button">Cancel sending bolus</string>
+    <string name="medtronic_bolus_cancelled_before_send">Cancelled. No bolus dose was sent to the pump.</string>
+    <string name="medtronic_bolus_cancel_too_late">The cancellation window is closed. The bolus command may already have been sent; check the pump and do not repeat the bolus until confirmed.</string>
+    <string name="medtronic_bolus_progress_sending_command">Sending the dose to the pump (cancellation unavailable)…</string>
+    <string name="medtronic_bolus_progress_not_sent">The pump did not accept the attention command. Dose data was not sent.</string>
+    <string name="medtronic_bolus_progress_estimating_delivery">Pump acknowledged the command. Showing estimated physical delivery progress.</string>
+    <string name="medtronic_bolus_progress_estimated_complete">Estimated physical delivery time has ended.</string>
+    <string name="medtronic_bolus_progress_estimated_amounts">Estimated delivery: ≈ %1$.2f/%2$.2f U</string>
+    <string name="medtronic_bolus_progress_estimated_complete_with_amount">Estimated delivery: ≈ %1$.2f/%2$.2f U</string>
+    <string name="medtronic_bolus_progress_uncertain">Acknowledgement was lost. The pump may be delivering; do not repeat the bolus. Showing the estimated delivery window.</string>
+    <string name="medtronic_bolus_progress_uncertain_waiting_history">Estimated delivery window has ended. Do not repeat the bolus; waiting for pump history confirmation.</string>
+    <string name="medtronic_bolus_history_confirmation">Confirm bolus from pump history</string>
     <string name="medtronic_cmd_tbr_could_not_be_delivered">TBR could not be set.</string>
     <string name="medtronic_cmd_cant_cancel_tbr">Could not cancel current TBR.</string>
+    <string name="medtronic_cmd_tbr_request_expired">The temporary basal request expired while communicating with the pump. Recalculate it before trying again.</string>
+    <string name="medtronic_cmd_profile_request_expired">The basal profile request expired while communicating with the pump. Review the active profile before trying again.</string>
+    <string name="medtronic_cmd_tbr_state_unknown">The command was sent, but the temporary basal state could not be verified. Check the pump before trying again.</string>
+    <string name="medtronic_tbr_status_requesting">Requesting temporary basal %1$.2f U/h for %2$d min; not yet confirmed</string>
+    <string name="medtronic_tbr_cancel_status_requesting">Requesting temporary basal cancellation; not yet confirmed</string>
+    <string name="medtronic_tbr_status_not_sent">Temporary basal was not changed; no write command was sent to the pump</string>
+    <string name="medtronic_tbr_connecting">Connecting to the pump; waiting for a response</string>
+    <string name="medtronic_tbr_connection_failed">Could not reach the pump. This temporary basal command was not sent.</string>
+    <string name="medtronic_queue_waiting_delivery">Waiting for this bolus to finish</string>
+    <string name="medtronic_queue_waiting_confirmation">Previous bolus result is uncertain; waiting for pump history confirmation</string>
+    <string name="medtronic_queue_busy">Pump is busy; waiting for the current operation to finish</string>
+    <string name="medtronic_tbr_status_unknown">Temporary basal state is uncertain after a write; check the pump</string>
+    <string name="medtronic_tbr_status_verified">Temporary basal was verified by reading it back from the pump</string>
+    <string name="medtronic_tbr_cancel_status_verified">Temporary basal cancellation was verified by reading it back from the pump</string>
     <string name="medtronic_cmd_basal_profile_could_not_be_set">Basal profile could not be set.</string>
+    <string name="medtronic_cmd_basal_profile_could_not_be_verified">The basal profile write could not be verified by reading it back from the pump. Check the active pump profile.</string>
+    <string name="medtronic_cmd_set_profile_unsupported_times">The pump supports basal profile changes only on the hour or half hour. Unsupported times: %1$s</string>
     <string name="medtronic_cmd_basal_profile_not_set_is_same">Basal profile is the same, so it will not be set again.</string>
 
-    <string name="medtronic_cmd_desc_get_history">Get History - Page %1$d (%2$d/16)</string>
-    <string name="medtronic_cmd_desc_get_history_request">Get History - Page %1$d</string>
+    <string name="medtronic_cmd_desc_get_history">Reading pump history: page %1$d, frame %2$d/16</string>
+    <string name="medtronic_cmd_desc_get_history_request">Reading pump history: page %1$d, waiting for data</string>
+    <string name="medtronic_cmd_desc_get_history_event">Read Pump History</string>
+    <string name="medtronic_cmd_desc_unknown_event">Medtronic Command</string>
     <string name="medtronic_cmd_desc_get_time">Get Pump Time</string>
     <string name="medtronic_cmd_desc_set_time">Set Pump Time</string>
     <string name="medtronic_cmd_desc_get_battery_status">Get Battery Status</string>
@@ -77,6 +117,15 @@
     <string name="medtronic_cmd_desc_get_basal_profile">Get Basal Profile</string>
     <string name="medtronic_cmd_desc_set_basal_profile">Set Basal Profile</string>
     <string name="medtronic_cmd_desc_get_tbr">Get Temporary Basal</string>
+    <string name="medtronic_history_status_reading_page">Reading pump history: page %1$d, waiting for data…</string>
+    <string name="medtronic_history_status_reading_frame">Reading pump history: page %1$d, frame %2$d/16</string>
+    <string name="medtronic_history_local_tbr_set">AAPS temporary basal command</string>
+    <string name="medtronic_history_local_tbr_cancel">AAPS cancel temporary basal</string>
+    <string name="medtronic_history_local_tbr_not_sent">Failed: no write command was sent to the pump</string>
+    <string name="medtronic_history_local_tbr_unknown">State uncertain: the write could not be verified by reading the pump; check the pump</string>
+    <string name="medtronic_history_local_tbr_verified">Succeeded</string>
+    <string name="medtronic_history_local_tbr_already_satisfied">Succeeded</string>
+    <string name="medtronic_history_local_tbr_set_value">Requested %1$.3f U/h for %2$d min; %3$s</string>
     <string name="medtronic_cmd_desc_set_tbr">Set Temporary Basal</string>
     <string name="medtronic_cmd_desc_cancel_tbr">Cancel Temporary Basal</string>
     <string name="medtronic_cmd_desc_set_bolus">Set Bolus</string>
@@ -87,17 +136,46 @@
     <string name="medtronic_pump_connected_now">Now</string> <!-- combo_pump_connected_now -->
     <string name="ago">ago</string>
     <string name="medtronic_notification_check_time_date">Pump clock update needed</string> <!-- combo_notification_check_time_date -->
-    <string name="mdt_last_bolus" translatable="false">%1$.1f %2$s (%3$s)</string>
+    <string name="mdt_last_bolus" translatable="false">%1$.2f %2$s (%3$s)</string>
     <string name="pump_time_updated">Pump time updated</string>
     <string name="set_neutral_temps_title">Set neutral temp basals</string>
     <string name="set_neutral_temps_summary">If enabled, it will cancel a temporary basal before the end of each hour. This method can help stop some pumps beeping/vibrating on the hour.</string>
-    <string name="mdt_tbr_remaining">%1$.1f U/h (%2$d min remaining)</string>
+    <string name="mdt_tbr_remaining">%1$.2f U/h (%2$d min remaining)</string>
     <string name="sixdigitnumber" translatable="false">^\\d{6}</string>
     <string name="invalid_history_data">Invalid pump history data detected. Open new issue and provide logs.</string>
     <string name="riley_statistics">RL Stats</string>
     <string name="medtronic_history_type">Type:</string>
+    <string name="medtronic_history_status_no_cache">No pump history is available yet. AAPS will display it after the next successful history read.</string>
+    <string name="medtronic_history_status_read_failed">The last pump history read failed. No new history data was received.</string>
+    <string name="medtronic_history_status_read_failed_cached">The last pump history read failed. Previously cached records are shown below.</string>
+    <string name="medtronic_history_status_no_records_for_filter">No records are available in this category.</string>
+    <string name="medtronic_history_failure_attention">The pump did not acknowledge the read-only history command. Other pump reads may still be working.</string>
+    <string name="medtronic_history_failure_radio_wake">The history command was not acknowledged and the controlled radio wake did not complete.</string>
+    <string name="medtronic_history_failure_arguments">The pump acknowledged the history command, but did not return the requested page.</string>
+    <string name="medtronic_history_failure_first_frame">The first history frame was not valid.</string>
+    <string name="medtronic_history_failure_frame">A history frame was missing or out of sequence. The incomplete page was discarded.</string>
+    <string name="medtronic_history_failure_short_page">The history page was incomplete and was not imported.</string>
+    <string name="medtronic_history_failure_checksum">The history page failed its integrity check and was not imported.</string>
+    <string name="medtronic_history_failure_decode">A complete history page could not be decoded and was not imported.</string>
+    <string name="medtronic_history_failure_yielded">History reading paused so a queued manual bolus could proceed.</string>
+    <string name="medtronic_history_failure_target">The requested history range was not reached. No partial result was imported.</string>
+    <string name="medtronic_battery_status_normal">Battery status: normal</string>
+    <string name="medtronic_battery_status_low">Battery status: low</string>
+    <string name="medtronic_battery_estimate_with_voltage">Estimated %1$d%% (pump reported %2$.2f V)</string>
 
     <string name="clicked_refresh" comment="26 characters max for translation">Clicked refresh</string>
     <string name="scheduled_status_refresh" comment="26 characters max for translation">Scheduled Status Refresh</string>
 
+    <string name="medtronic_refresh_running">Refreshing pump status and history…</string>
+    <string name="medtronic_refresh_complete">Refresh complete: pump status and history updated.</string>
+    <string name="medtronic_refresh_history_only">History synchronized; some pump status reads failed.</string>
+    <string name="medtronic_refresh_history_failed">Pump status updated; history synchronization failed.</string>
+    <string name="medtronic_refresh_partial">Some pump status updated; history synchronization failed.</string>
+    <string name="medtronic_refresh_failed">Refresh failed; pump status and history were not fully synchronized.</string>
+    <string name="medtronic_history_last_sync">History last synchronized: %1$s</string>
+    <string name="medtronic_history_never_synced">History has not been synchronized yet.</string>
+    <string name="medtronic_history_next_retry">Retry scheduled for %1$s, when the pump is available.</string>
+    <string name="medtronic_history_retry_due">Waiting for the pump to be available to retry.</string>
+    <string name="medtronic_history_failure_reconciliation">Pump history received, but bolus reconciliation is incomplete. Existing records are retained for retry.</string>
+    <string name="medtronic_bolus_connection_not_sent">Could not reach the pump. No dose was sent. Please try again.</string>
 </resources>

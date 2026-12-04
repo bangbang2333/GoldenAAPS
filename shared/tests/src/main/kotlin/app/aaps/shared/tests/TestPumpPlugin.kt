@@ -18,6 +18,7 @@ class TestPumpPlugin(val rh: ResourceHelper) : Pump {
     var connected = false
     var isProfileSet = true
     var pumpSuspended = false
+    var prioritizeTreatmentCommands = false
 
     override fun isConnected() = connected
     override fun isConnecting() = false
@@ -43,6 +44,7 @@ class TestPumpPlugin(val rh: ResourceHelper) : Pump {
     }
 
     override fun waitForDisconnectionInSeconds(): Int = 0
+    override fun prioritizesTreatmentCommandsOverBackgroundReads(): Boolean = prioritizeTreatmentCommands
     override fun getPumpStatus(reason: String) { /* not needed */
     }
 

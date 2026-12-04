@@ -243,6 +243,12 @@
     <string name="devslope_shortname">DEVSLOPE</string>
     <string name="treatments_shortname">治疗</string>
     <string name="graph_scale">图形缩放</string>
+    <string name="graph_scale_1h">1小时</string>
+    <string name="graph_scale_3h">3小时</string>
+    <string name="graph_long_scale_1h">1小时</string>
+    <string name="graph_long_scale_3h">3小时</string>
+    <string name="a11y_graph_scale_1h">图表刻度 1 小时</string>
+    <string name="a11y_graph_scale_3h">图表刻度 3 小时</string>
     <string name="graph_menu_divider_header">绘图</string>
     <!-- Skins -->
     <string name="classic_description">原始皮肤</string>
@@ -254,4 +260,63 @@
     <!--    PersistentNotification-->
     <string name="description_persistent_notification">显示持续的通知, 其中简要概述了您的闭环正在做什么</string>
     <string name="old_data">旧数据</string>
+
+    <!-- Reused verified Chinese translations from the previous local branch. -->
+    <string name="description_profile_local">定义一个离线可使用的配置文件。</string>
+    <string name="a11y_graph_scale">选择图表时间范围</string>
+    <string name="a11y_graph_scale_6h">图表时间范围 6 小时</string>
+    <string name="a11y_graph_scale_12h">图表时间范围 12 小时</string>
+    <string name="a11y_graph_scale_18h">图表时间范围 18 小时</string>
+    <string name="a11y_graph_scale_24h">图表时间范围 24 小时</string>
+    <string name="activity_duration">活动持续时间（分钟）</string>
+    <string name="activity_target">活动目标值</string>
+    <string name="cannula_usage">使用时长：</string>
+    <string name="deliver_part_of_boluswizard_reset_time">当血糖数据早于此时间时，输注完整大剂量（100%）</string>
+    <string name="description_sms_communicator">通过短信命令远程控制 AAPS。</string>
+    <string name="eatingsoon_duration">即将进食持续时间（分钟）</string>
+    <string name="eatingsoon_target">即将进食目标值</string>
+    <string name="graph_long_scale_6h">6 小时</string>
+    <string name="graph_long_scale_12h">12 小时</string>
+    <string name="graph_long_scale_18h">18 小时</string>
+    <string name="graph_long_scale_24h">24 小时</string>
+    <string name="graph_scale_6h">6小时</string>
+    <string name="graph_scale_12h">12小时</string>
+    <string name="graph_scale_18h">18小时</string>
+    <string name="graph_scale_24h">24小时</string>
+    <string name="heartRate_shortname">心率</string>
+    <string name="hypo_duration">低血糖持续时间（分钟）</string>
+    <string name="hypo_target">低血糖目标值</string>
+    <string name="ic_dynamic_label_warning">当前算法可动态计算碳水系数。下列数值仅在数据缺失时作为备用值，或仅供参考。</string>
+    <string name="iob_cob_calculator">胰岛素与碳水计算器</string>
+    <string name="isf_dynamic_label_warning">当前算法可动态计算胰岛素敏感系数。下列数值仅在数据缺失时作为备用值，或仅供参考。</string>
+    <string name="ongoingnotificaction">常驻通知</string>
+    <string name="overview_show_heartRate">心率</string>
+    <string name="overview_show_sensitivity">敏感度变化</string>
+    <string name="overview_show_steps">步数</string>
+    <string name="overview_show_variable_sens">动态敏感度</string>
+    <string name="profile_name_contains_dot">部分配置名称包含英文句点。\nNightscout 不支持这种名称。\n这些配置不会上传到 Nightscout。</string>
+    <string name="sensitivity_shortname">敏感度%</string>
+    <string name="show_calibration_button_summary">向 xDrip+ 发送校准值（请确保已在 xDrip+ 的应用间设置中启用“接受校准”）。</string>
+    <string name="show_cgm_button_summary">打开 xDrip+ 或 Dexcom 应用（可使用返回键回到 AAPS）。</string>
+    <string name="simple_mode_enabled">简易模式已启用</string>
+    <string name="site_rotation">部位轮换</string>
+    <string name="smscommunicator_bolus_failed">大剂量输注失败。发送其他命令前，请先确认实际状态！</string>
+    <string name="smscommunicator_current_loop_mode">当前闭环模式：%1$s</string>
+    <string name="smscommunicator_otp_reset_warning">重置身份验证器后，所有已配置的身份验证器都会失效，需要重新设置！</string>
+    <string name="smscommunicator_otp_step2_provisioning_header">2. 扫描二维码以设置 AAPS 动态验证码</string>
+    <string name="smscommunicator_otp_verification_ivalid_size">长度无效！</string>
+    <string name="smscommunicator_otp_verification_ok">正确</string>
+    <string name="smscommunicator_otp_verification_wrong_otp">动态验证码错误</string>
+    <string name="smscommunicator_otp_verification_wrong_pin">PIN 码错误</string>
+    <string name="smscommunicator_remote_command_not_possible">无法执行远程命令</string>
+    <string name="smscommunicator_restart_reply_with_code">如需重启 AAPS，请回复验证码 %1$s</string>
+    <string name="smscommunicator_restarting">AAPS 正在重启</string>
+    <string name="smscommunicator_set_closed_loop_reply_with_code">如需切换到闭环模式，请回复验证码 %1$s</string>
+    <string name="smscommunicator_set_lgs_reply_with_code">如需切换到低血糖暂停模式，请回复验证码 %1$s</string>
+    <string name="statuslights_cage_critical">套管使用时长严重阈值（小时）</string>
+    <string name="statuslights_cage_warning">套管使用时长警告阈值（小时）</string>
+    <string name="steps_shortname">步数</string>
+    <string name="temp_basal_overview_short_name">临基：</string>
+    <string name="theme_switcher">主题切换</string>
+    <string name="variable_sensitivity_shortname">动态敏感度</string>
 </resources>

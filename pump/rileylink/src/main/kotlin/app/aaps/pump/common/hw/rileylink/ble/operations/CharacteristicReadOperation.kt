@@ -16,7 +16,11 @@ import java.util.concurrent.TimeUnit
 class CharacteristicReadOperation(private val aapsLogger: AAPSLogger, val gatt: BluetoothGatt, val characteristic: BluetoothGattCharacteristic) : BLECommOperation() {
 
     @Suppress("deprecation") override fun execute(comm: RileyLinkBLE) {
-        gatt.readCharacteristic(characteristic)
+        if (!gatt.readCharacteristic(characteristic)) {
+            aapsLogger.error(LTag.PUMPBTCOMM, "Failed to start gatt read operation")
+            failed = true
+            return
+        }
         // wait here for callback to notify us that value was read.
         try {
             val didAcquire = operationComplete.tryAcquire(getGattOperationTimeout_ms().toLong(), TimeUnit.MILLISECONDS)
@@ -25,18 +29,17 @@ class CharacteristicReadOperation(private val aapsLogger: AAPSLogger, val gatt: 
                 // understanding of the sequence of events.
                 // success
             } else {
-                aapsLogger.error(LTag.PUMPBTCOMM, "Timeout waiting for gatt write operation to complete")
+                aapsLogger.error(LTag.PUMPBTCOMM, "Timeout waiting for gatt read operation to complete")
                 timedOut = true
             }
         } catch (e: InterruptedException) {
-            aapsLogger.error(LTag.PUMPBTCOMM, "Interrupted while waiting for gatt write operation to complete")
+            aapsLogger.error(LTag.PUMPBTCOMM, "Interrupted while waiting for gatt read operation to complete")
             interrupted = true
         }
-        value = characteristic.value
+        if (!failed && !timedOut && !interrupted) value = characteristic.value
     }
 
-    override fun gattOperationCompletionCallback(uuid: UUID, value: ByteArray) {
-        super.gattOperationCompletionCallback(uuid, value)
+    override fun gattOperationCompletionCallback(uuid: UUID, value: ByteArray, status: Int) {
         if (characteristic.uuid != uuid) {
             aapsLogger.error(
                 LTag.PUMPBTCOMM, String.format(
@@ -44,7 +47,10 @@ class CharacteristicReadOperation(private val aapsLogger: AAPSLogger, val gatt: 
                     lookup(characteristic.uuid), lookup(uuid)
                 )
             )
+            failed = true
+            operationComplete.release()
+            return
         }
-        operationComplete.release()
+        super.gattOperationCompletionCallback(uuid, value, status)
     }
 }

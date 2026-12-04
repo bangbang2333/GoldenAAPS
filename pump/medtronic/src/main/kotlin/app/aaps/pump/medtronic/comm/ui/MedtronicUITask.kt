@@ -6,6 +6,9 @@ import app.aaps.core.interfaces.pump.defs.PumpDeviceState
 import app.aaps.core.interfaces.rx.bus.RxBus
 import app.aaps.pump.common.events.EventRileyLinkDeviceStatusChange
 import app.aaps.pump.medtronic.comm.MedtronicCommunicationManager
+import app.aaps.pump.medtronic.comm.history.pump.PumpHistoryResult
+import app.aaps.pump.medtronic.comm.MedtronicBolusCommandCallbacks
+import app.aaps.pump.medtronic.comm.MedtronicBolusCommandOutcome
 import app.aaps.pump.medtronic.comm.history.pump.PumpHistoryEntry
 import app.aaps.pump.medtronic.data.dto.BasalProfile
 import app.aaps.pump.medtronic.data.dto.TempBasalPair
@@ -83,7 +86,9 @@ class MedtronicUITask @Inject constructor(
 
             MedtronicCommandType.SetBolus                                    -> {
                 val amount = getDoubleFromParameters(0)
-                if (amount != null) result = communicationManager.setBolus(amount)
+                val callbacks = parameters?.getOrNull(1) as? MedtronicBolusCommandCallbacks
+                if (amount != null) result = if (callbacks == null) communicationManager.setBolus(amount)
+                else communicationManager.setBolus(amount, callbacks)
             }
 
             MedtronicCommandType.CancelTBR                                   -> {
@@ -110,7 +115,7 @@ class MedtronicUITask @Inject constructor(
             }
         }
         if (responseType == null) {
-            if (result == null) {
+            if (result == null || (result is PumpHistoryResult && (result as PumpHistoryResult).wasSuccessful.not())) {
                 errorDescription = communicationManager.errorResponse
                 responseType = MedtronicUIResponseType.Error
             } else {
@@ -164,7 +169,7 @@ class MedtronicUITask @Inject constructor(
             )
         } else {
             rxBus.send(EventMedtronicPumpValuesChanged())
-            medtronicPumpStatus.setLastCommunicationToNow()
+            if (resultConfirmsPumpCommunication(commandType, result)) medtronicPumpStatus.setLastCommunicationToNow()
         }
         medtronicUtil.setCurrentCommand(null)
     }
@@ -172,4 +177,15 @@ class MedtronicUITask @Inject constructor(
     fun hasData(): Boolean = responseType == MedtronicUIResponseType.Data
 
     fun getParameter(index: Int): Any? = parameters!![index]
+
+    companion object {
+
+        /** A non-null Boolean false is an operation failure, not proof of successful pump contact. */
+        internal fun resultConfirmsPumpCommunication(commandType: MedtronicCommandType, result: Any?): Boolean = when {
+            commandType === MedtronicCommandType.GetHistoryData -> (result as? PumpHistoryResult)?.wasSuccessful == true
+            result is Boolean                              -> result
+            commandType === MedtronicCommandType.SetBolus -> result === MedtronicBolusCommandOutcome.ACKNOWLEDGED
+            else                                           -> result != null
+        }
+    }
 }

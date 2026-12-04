@@ -2,8 +2,10 @@ package app.aaps.database.transactions
 
 import app.aaps.database.DelegatedAppDatabase
 import app.aaps.database.daos.BolusDao
+import app.aaps.database.daos.delegated.DelegatedBolusDao
 import app.aaps.database.entities.Bolus
 import app.aaps.database.entities.embedments.InterfaceIDs
+import app.aaps.database.entities.interfaces.DBEntry
 import com.google.common.truth.Truth.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -17,12 +19,14 @@ class InsertBolusWithTempIdTransactionTest {
 
     private lateinit var database: DelegatedAppDatabase
     private lateinit var bolusDao: BolusDao
+    private lateinit var changes: MutableList<DBEntry>
 
     @BeforeEach
     fun setup() {
         bolusDao = mock()
+        changes = mutableListOf()
         database = mock()
-        whenever(database.bolusDao).thenReturn(bolusDao)
+        whenever(database.bolusDao).thenReturn(DelegatedBolusDao(changes, bolusDao))
     }
 
     @Test
@@ -30,7 +34,7 @@ class InsertBolusWithTempIdTransactionTest {
         val bolus = createBolus(tempId = 500L, amount = 5.0)
 
         whenever(bolusDao.findByPumpTempIds(500L, InterfaceIDs.PumpType.DANA_I, "ABC123")).thenReturn(null)
-        whenever(bolusDao.insert(bolus)).thenReturn(1L)
+        whenever(bolusDao.insertNewEntry(bolus)).thenReturn(1L)
 
         val transaction = InsertBolusWithTempIdTransaction(bolus)
         transaction.database = database
@@ -38,8 +42,9 @@ class InsertBolusWithTempIdTransactionTest {
 
         assertThat(result.inserted).hasSize(1)
         assertThat(bolus.id).isEqualTo(1L)
+        assertThat(changes).containsExactly(bolus)
 
-        verify(bolusDao).insert(bolus)
+        verify(bolusDao).insertNewEntry(bolus)
     }
 
     @Test
@@ -54,8 +59,9 @@ class InsertBolusWithTempIdTransactionTest {
         val result = transaction.run()
 
         assertThat(result.inserted).isEmpty()
+        assertThat(changes).isEmpty()
 
-        verify(bolusDao, never()).insert(any())
+        verify(bolusDao, never()).insertNewEntry(any())
     }
 
     private fun createBolus(

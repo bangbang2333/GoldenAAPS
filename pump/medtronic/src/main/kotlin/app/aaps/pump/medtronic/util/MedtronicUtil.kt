@@ -238,7 +238,7 @@ class MedtronicUtil @Inject constructor(
 
     fun setCurrentCommand(currentCommandIn: MedtronicCommandType?) {
         this.currentCommand = currentCommandIn
-        if (currentCommand != null) rileyLinkUtil.rileyLinkHistory.add(RLHistoryItemMedtronic(currentCommandIn!!))
+        if (currentCommand != null) rileyLinkUtil.addHistory(RLHistoryItemMedtronic(currentCommandIn!!))
     }
 
     var pageNumber = 0

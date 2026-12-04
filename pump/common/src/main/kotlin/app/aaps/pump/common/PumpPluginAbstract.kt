@@ -3,7 +3,7 @@ package app.aaps.pump.common
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.os.SystemClock
+import android.os.PowerManager
 import android.text.format.DateFormat
 import app.aaps.core.interfaces.utils.DateUtil
 import app.aaps.core.data.pump.defs.ManufacturerType
@@ -98,6 +98,9 @@ abstract class PumpPluginAbstract protected constructor(
     protected var firstRun = true
     protected var isRefresh = false
     protected val statusRefreshMap: MutableMap<PumpDataRefreshType?, Long?> = mutableMapOf()
+    private val refreshScheduleMonitor = Object()
+    @Volatile private var refreshScheduleGeneration = 0L
+    @Volatile private var deadlineDrivenRefreshEnabled = false
 
     var pumpType: PumpType = PumpType.GENERIC_AAPS
         get() = field
@@ -139,6 +142,8 @@ abstract class PumpPluginAbstract protected constructor(
             }
         }
         serviceRunning = false
+        deadlineDrivenRefreshEnabled = false
+        wakeScheduledRefreshWorker()
         disposable.clear()
         super.onStop()
     }
@@ -348,6 +353,7 @@ abstract class PumpPluginAbstract protected constructor(
         aapsLogger.warn(LTag.PUMP, logPrefix + "Time or TimeZone changed (type=$timeChangeType). ")
         this.timeChangeType = timeChangeType
         this.hasTimeDateOrTimeZoneChanged = true
+        if (deadlineDrivenRefreshEnabled) wakeScheduledRefreshWorker()
     }
 
     override fun getPumpDriverConfiguration(): PumpDriverConfiguration {
@@ -370,7 +376,9 @@ abstract class PumpPluginAbstract protected constructor(
         // check status every minute (if any status needs refresh we send readStatus command)
         Thread {
             do {
-                SystemClock.sleep(60000)
+                synchronized(refreshScheduleMonitor) {
+                    if (serviceRunning) refreshScheduleMonitor.wait(60_000L)
+                }
                 if (this.isDriverInitialized && !isInPreventConnectMode()) {
                     val statusRefresh = workWithStatusRefresh(
                         PumpDataRefreshAction.GetData, null, null
@@ -387,6 +395,58 @@ abstract class PumpPluginAbstract protected constructor(
 
     }
 
+    /**
+     * Sleeps until the next known refresh deadline instead of waking every minute. Schedule
+     * mutations notify the worker. Drivers can opt into a bounded, renewed wake lock during
+     * unresolved treatment confirmation, since Object.wait excludes device deep sleep. Normal
+     * background refresh retains its power-saving behavior. Some older drivers instead use
+     * [doCustomScheduledActions] as a one-minute tick.
+     */
+    protected fun startDeadlineDrivenRefreshOfPumpCommands(
+        maxIdleWaitMs: Long = FIVE_MINUTES_MS,
+        keepAwakeWhileWaiting: () -> Boolean = { false }
+    ) {
+        deadlineDrivenRefreshEnabled = true
+        Thread {
+            val refreshWakeLock = PumpRefreshWakeLock {
+                (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                    ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AAPS:PumpConfirmationRefresh")
+            }
+            try {
+                while (serviceRunning) {
+                    val observedGeneration = synchronized(refreshScheduleMonitor) { refreshScheduleGeneration }
+                    val keepAwake = keepAwakeWhileWaiting()
+                    refreshWakeLock.update(keepAwake)
+                    val statusRefresh = workWithStatusRefresh(PumpDataRefreshAction.GetData, null, null)
+                    val waitMs = calculateRefreshWaitMillis(
+                        statusRefresh = statusRefresh,
+                        timeChangePending = hasTimeDateOrTimeZoneChanged,
+                        now = System.currentTimeMillis(),
+                        maxIdleWaitMs = if (keepAwake) minOf(maxIdleWaitMs, PumpRefreshWakeLock.MAX_WAIT_MS) else maxIdleWaitMs
+                    )
+                    synchronized(refreshScheduleMonitor) {
+                        if (serviceRunning && refreshScheduleGeneration == observedGeneration && waitMs > 0L) {
+                            refreshScheduleMonitor.wait(waitMs)
+                        }
+                    }
+                    if (!serviceRunning) break
+                    if (this.isDriverInitialized && !isInPreventConnectMode()) {
+                        val refreshedSchedule = workWithStatusRefresh(PumpDataRefreshAction.GetData, null, null)
+                        if (doWeHaveAnyStatusNeededRefereshing(refreshedSchedule) && !commandQueue.statusInQueue()) {
+                            commandQueue.readStatus("Scheduled Status Refresh", null)
+                        }
+                        doCustomScheduledActions()
+                    }
+                }
+            } finally {
+                refreshWakeLock.release()
+            }
+        }.apply {
+            name = "${model().model}-refresh-deadline"
+            isDaemon = true
+        }.start()
+    }
+
 
     @Synchronized
     protected fun workWithStatusRefresh(
@@ -395,7 +455,7 @@ abstract class PumpPluginAbstract protected constructor(
         time: Long?,
         customParameter: Any? = null
     ): HashMap<PumpDataRefreshType?, Long?>? {
-        return when (action) {
+        val result = when (action) {
             PumpDataRefreshAction.Add     -> {
                 statusRefreshMap[statusRefreshType] = time
                 null
@@ -416,6 +476,15 @@ abstract class PumpPluginAbstract protected constructor(
                 statusRefreshMap.remove(statusRefreshType)
                 null
             }
+        }
+        if (action != PumpDataRefreshAction.GetData && deadlineDrivenRefreshEnabled) wakeScheduledRefreshWorker()
+        return result
+    }
+
+    protected fun wakeScheduledRefreshWorker() {
+        synchronized(refreshScheduleMonitor) {
+            refreshScheduleGeneration++
+            refreshScheduleMonitor.notifyAll()
         }
     }
 
@@ -492,5 +561,29 @@ abstract class PumpPluginAbstract protected constructor(
         return false
     }
 
+    companion object {
+
+        private const val FIVE_MINUTES_MS = 5 * 60 * 1000L
+        private const val DUE_RECHECK_MS = 1_000L
+
+        internal fun calculateRefreshWaitMillis(
+            statusRefresh: Map<out PumpDataRefreshType?, Long?>?,
+            timeChangePending: Boolean,
+            now: Long,
+            maxIdleWaitMs: Long
+        ): Long {
+            // A due refresh may already be queued or waiting behind a treatment command. A short
+            // bounded recheck avoids a hot loop without delaying manual or treatment operations.
+            if (timeChangePending) return DUE_RECHECK_MS
+            val earliestDeadline = statusRefresh
+                ?.values
+                ?.filterNotNull()
+                ?.filter { it > 0L }
+                ?.minOrNull()
+                ?: return maxIdleWaitMs
+            if (earliestDeadline <= now) return DUE_RECHECK_MS
+            return (earliestDeadline - now).coerceAtMost(maxIdleWaitMs)
+        }
+    }
 
 }

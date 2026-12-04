@@ -3,6 +3,7 @@ package app.aaps.pump.common.hw.rileylink.data
 import app.aaps.core.interfaces.pump.defs.PumpDeviceState
 import app.aaps.core.interfaces.resources.ResourceHelper
 import app.aaps.pump.common.extensions.stringResource
+import app.aaps.pump.common.hw.rileylink.R
 import app.aaps.pump.common.hw.rileylink.data.RLHistoryItem.RLHistoryItemSource
 import app.aaps.pump.common.hw.rileylink.defs.RileyLinkError
 import app.aaps.pump.common.hw.rileylink.defs.RileyLinkServiceState
@@ -29,11 +30,12 @@ open class RLHistoryItem(val dateTime: LocalDateTime = LocalDateTime(), val sour
 
     open fun getDescription(rh: ResourceHelper): String {
         return when (this.source) {
-            RLHistoryItemSource.RileyLink     -> "State: " + rh.gs(serviceState.resourceId) +
-                if (this.errorCode == null) "" else ", Error Code: $errorCode"
+            RLHistoryItemSource.RileyLink     -> errorCode?.let {
+                rh.gs(R.string.rileylink_history_state_with_error, rh.gs(serviceState.resourceId), rh.gs(it.getResourceId(targetDevice)))
+            } ?: rh.gs(R.string.rileylink_history_state, rh.gs(serviceState.resourceId))
 
             RLHistoryItemSource.MedtronicPump -> rh.gs(pumpDeviceState.stringResource())
-            else                              -> "Unknown Description"
+            else                              -> rh.gs(R.string.rileylink_history_unknown_description)
         }
     }
 

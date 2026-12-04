@@ -18,14 +18,17 @@ class DescriptorWriteOperation(private val aapsLogger: AAPSLogger, private val g
         this.value = value
     }
 
-    override fun gattOperationCompletionCallback(uuid: UUID, value: ByteArray) {
-        super.gattOperationCompletionCallback(uuid, value)
-        operationComplete.release()
+    override fun gattOperationCompletionCallback(uuid: UUID, value: ByteArray, status: Int) {
+        super.gattOperationCompletionCallback(uuid, value, status)
     }
 
     @Suppress("deprecation") override fun execute(comm: RileyLinkBLE) {
         descr.setValue(value)
-        gatt.writeDescriptor(descr)
+        if (!gatt.writeDescriptor(descr)) {
+            aapsLogger.error(LTag.PUMPBTCOMM, "Failed to start descriptor write operation")
+            failed = true
+            return
+        }
         // wait here for callback to notify us that value was read.
         try {
             val didAcquire = operationComplete.tryAcquire(getGattOperationTimeout_ms().toLong(), TimeUnit.MILLISECONDS)

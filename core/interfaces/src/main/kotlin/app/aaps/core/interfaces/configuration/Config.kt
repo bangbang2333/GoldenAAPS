@@ -37,6 +37,11 @@ interface Config {
     fun enableOmnipodDriftCompensation(): Boolean
 
     /**
+     * Local custom build: do not block closed-loop features behind the onboarding objectives.
+     */
+    fun skipObjectives(): Boolean = false
+
+    /**
      * Disable LeakCanary (memory leaks detection). By default it's enabled in DEBUG builds.
      */
     fun disableLeakCanary(): Boolean

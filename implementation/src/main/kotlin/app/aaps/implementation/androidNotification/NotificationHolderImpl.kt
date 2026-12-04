@@ -47,7 +47,6 @@ class NotificationHolderImpl @Inject constructor(
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setSmallIcon(iconsProvider.getNotificationIcon())
-            .setLargeIcon(rh.decodeResource(iconsProvider.getIcon()))
             .setContentTitle(rh.gs(app.aaps.core.ui.R.string.loading))
             .setContentIntent(openAppIntent(context))
             .build()

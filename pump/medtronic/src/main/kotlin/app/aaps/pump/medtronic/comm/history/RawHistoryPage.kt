@@ -25,6 +25,9 @@ class RawHistoryPage(private val aapsLogger: AAPSLogger) {
     val length: Int
         get() = data.size
 
+    val isEmpty: Boolean
+        get() = length == 1024 && onlyData.all { it == 0.toByte() }
+
     val isChecksumOK: Boolean
         get() {
             if (length != 1024) {

@@ -51,10 +51,14 @@ class ThemeSwitcherPlugin @Inject constructor(
 
     fun setThemeMode() {
         val mode = try {
-            when (preferences.get(StringKey.GeneralDarkMode)) {
-                rh.gs(R.string.value_dark_theme) -> MODE_NIGHT_YES
-                rh.gs(R.string.value_light_theme) -> MODE_NIGHT_NO
-                else -> MODE_NIGHT_FOLLOW_SYSTEM
+            val storedValue = preferences.get(StringKey.GeneralDarkMode)
+            val normalizedValue = normalizeThemePreference(storedValue)
+            if (normalizedValue != null && normalizedValue != storedValue)
+                preferences.put(StringKey.GeneralDarkMode, normalizedValue)
+            when (normalizedValue) {
+                THEME_DARK  -> MODE_NIGHT_YES
+                THEME_LIGHT -> MODE_NIGHT_NO
+                else        -> MODE_NIGHT_FOLLOW_SYSTEM
             }
         } catch (ignored: Exception) {
             MODE_NIGHT_FOLLOW_SYSTEM
@@ -64,5 +68,20 @@ class ThemeSwitcherPlugin @Inject constructor(
 
     override fun onStop() {
         disposable.dispose()
+    }
+
+    companion object {
+
+        internal const val THEME_DARK = "dark"
+        internal const val THEME_LIGHT = "light"
+        internal const val THEME_SYSTEM = "system"
+
+        internal fun normalizeThemePreference(value: String): String? =
+            when (value.trim().lowercase()) {
+                THEME_DARK, "深色"     -> THEME_DARK
+                THEME_LIGHT, "浅色"    -> THEME_LIGHT
+                THEME_SYSTEM, "跟随系统" -> THEME_SYSTEM
+                else                  -> null
+            }
     }
 }

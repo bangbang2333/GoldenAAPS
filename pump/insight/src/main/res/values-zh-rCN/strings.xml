@@ -56,4 +56,10 @@
     <string name="min_recovery_duration">最小恢复持续时间 [s]</string>
     <string name="pump_alert">泵警报</string>
     <string name="pairing_information">配对信息</string>
+
+    <!-- Chinese translations synchronized from official Crowdin dev resources. -->
+    <string name="insight_alert_formatter">%1$s: %2$s</string>
+    <string name="insight_local">Accu-Chek Insight</string>
+    <string name="insightpump_shortname">Sight</string>
+    <string name="last_connection">%1$s (%2$s)</string>
 </resources>

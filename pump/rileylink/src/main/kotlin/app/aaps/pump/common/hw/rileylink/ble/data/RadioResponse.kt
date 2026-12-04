@@ -32,6 +32,8 @@ class RadioResponse @Inject constructor(
     private var responseNumber = 0
     private var decodedPayload: ByteArray = ByteArray(0)
     private var receivedCRC: Byte = 0
+    private var receivedLength = 0
+    private var encodedPayloadLength = 0
 
     fun with(command: RileyLinkCommand? = null): RadioResponse {
         this.command = command
@@ -41,7 +43,12 @@ class RadioResponse @Inject constructor(
     fun isValid(): Boolean {
         // We should check for all listening commands, but only one is actually used
 
-        if (command?.getCommandType() != RileyLinkCommandType.SendAndListen) {
+        // Preserve the pre-Kotlin behavior: a missing command still represents a radio
+        // response and must be decoded/CRC checked. Only a known non-radio command may
+        // bypass radio validation. `null != SendAndListen` would incorrectly accept the
+        // still-encoded OrangeLink payload as a pump message.
+        val commandType = command?.getCommandType()
+        if (commandType != null && commandType != RileyLinkCommandType.SendAndListen) {
             return true
         }
 
@@ -55,6 +62,7 @@ class RadioResponse @Inject constructor(
         if (rxData == null) {
             return
         }
+        receivedLength = rxData.size
         if (rxData.size < 3) {
             // This does not look like something valid heard from a RileyLink device
             return
@@ -70,13 +78,15 @@ class RadioResponse @Inject constructor(
             rssi = rxData[0].toInt()
             responseNumber = rxData[1].toInt()
         }
+        encodedPayloadLength = encodedPayload.size
 
         try {
             // for non-radio commands we just return the raw response
             // well, for non-radio commands we shouldn't even reach this point
             // but getVersion is kind of exception
 
-            if (command?.getCommandType() != RileyLinkCommandType.SendAndListen) {
+            val commandType = command?.getCommandType()
+            if (commandType != null && commandType != RileyLinkCommandType.SendAndListen) {
                 decodedOK = true
                 decodedPayload = encodedPayload
                 return
@@ -117,6 +127,28 @@ class RadioResponse @Inject constructor(
             decodedOK = false
             aapsLogger.error(LTag.PUMPBTCOMM, "Failed to decode radio data: " + shortHexString(encodedPayload))
         }
+    }
+
+    /**
+     * Safe radio diagnostics only: no pump address or payload bytes are included.
+     * This is intentionally observational and does not alter response acceptance.
+     */
+    fun diagnosticSummary(): String {
+        val encoding = rileyLinkUtil.encoding
+        val commandType = command?.getCommandType()
+        val crcApplicable = commandType == null || commandType == RileyLinkCommandType.SendAndListen
+        val calculatedCRC = if (crcApplicable && decodedOK) CRC.crc8(decodedPayload) else null
+        val crcMatches = calculatedCRC?.let { it == receivedCRC }
+        val crcState = when {
+            !crcApplicable        -> "not_applicable"
+            !decodedOK            -> "not_checked_decode_failed"
+            crcMatches == true    -> "match"
+            else                  -> "mismatch"
+        }
+        return "encoding=$encoding receivedLength=$receivedLength encodedLength=$encodedPayloadLength " +
+            "decoded=$decodedOK decodedLength=${decodedPayload.size} crc=$crcState " +
+            "receivedCrc=${receivedCRC.toUByte()} calculatedCrc=${calculatedCRC?.toUByte()} " +
+            "responseNumber=$responseNumber rssiRaw=$rssi"
     }
 
     fun getPayload(): ByteArray = decodedPayload

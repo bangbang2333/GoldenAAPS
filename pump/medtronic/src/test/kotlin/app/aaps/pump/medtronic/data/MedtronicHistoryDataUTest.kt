@@ -12,6 +12,7 @@ import app.aaps.pump.medtronic.data.dto.TempBasalPair
 import app.aaps.pump.medtronic.defs.MedtronicDeviceType
 import app.aaps.pump.medtronic.driver.MedtronicPumpStatus
 import app.aaps.pump.medtronic.util.MedtronicUtil
+import com.google.common.truth.Truth.assertThat
 import com.google.gson.Gson
 import com.google.gson.internal.LinkedTreeMap
 import com.google.gson.reflect.TypeToken
@@ -38,7 +39,7 @@ class MedtronicHistoryDataUTest : MedtronicTestBase() {
     @Test
     fun createTBRProcessList() {
 
-        val unitToTest = MedtronicHistoryData(aapsLogger, preferences, rh, medtronicUtil, decoder, medtronicPumpStatus, pumpSync, pumpSyncStorage, uiInteraction, profileUtil)
+        val unitToTest = MedtronicHistoryData(aapsLogger, preferences, rh, medtronicUtil, decoder, medtronicPumpStatus, pumpSync, pumpSyncStorage, uiInteraction, profileUtil, org.mockito.kotlin.mock())
 
         val gson = Gson()
 
@@ -75,7 +76,7 @@ class MedtronicHistoryDataUTest : MedtronicTestBase() {
     @Test
     fun createTBRProcessList_SpecialCase() {
 
-        val unitToTest = MedtronicHistoryData(aapsLogger, preferences, rh, medtronicUtil, decoder, medtronicPumpStatus, pumpSync, pumpSyncStorage, uiInteraction, profileUtil)
+        val unitToTest = MedtronicHistoryData(aapsLogger, preferences, rh, medtronicUtil, decoder, medtronicPumpStatus, pumpSync, pumpSyncStorage, uiInteraction, profileUtil, org.mockito.kotlin.mock())
 
         val gson = Gson()
 
@@ -110,9 +111,47 @@ class MedtronicHistoryDataUTest : MedtronicTestBase() {
     }
 
     @Test
+    fun `replacement TBR caps every overlapping predecessor`() {
+        val unitToTest = MedtronicHistoryData(aapsLogger, preferences, rh, medtronicUtil, decoder, medtronicPumpStatus, pumpSync, pumpSyncStorage, uiInteraction, profileUtil, org.mockito.kotlin.mock())
+        val entries = mutableListOf(
+            tbrEntry(20260810060558L, 0.35, 30),
+            tbrEntry(20260810061001L, 0.45, 30),
+            tbrEntry(20260810062001L, 1.20, 30)
+        )
+
+        val result = unitToTest.createTBRProcessList(entries)
+
+        assertThat(result).hasSize(3)
+        assertThat(result[0].durationAsSeconds).isEqualTo(243)
+        assertThat(result[1].durationAsSeconds).isEqualTo(600)
+        assertThat(result[2].durationAsSeconds).isEqualTo(1_800)
+    }
+
+    @Test
+    fun `later TBR does not extend a predecessor beyond planned duration`() {
+        val unitToTest = MedtronicHistoryData(aapsLogger, preferences, rh, medtronicUtil, decoder, medtronicPumpStatus, pumpSync, pumpSyncStorage, uiInteraction, profileUtil, org.mockito.kotlin.mock())
+        val entries = mutableListOf(
+            tbrEntry(20260810060000L, 0.35, 5),
+            tbrEntry(20260810061000L, 0.45, 30)
+        )
+
+        val result = unitToTest.createTBRProcessList(entries)
+
+        assertThat(result[0].durationAsSeconds).isEqualTo(300)
+        assertThat(result[0].itemTwo).isNull()
+    }
+
+    private fun tbrEntry(atechDateTime: Long, rate: Double, durationMinutes: Int): PumpHistoryEntry =
+        PumpHistoryEntry().apply {
+            this.atechDateTime = atechDateTime
+            setEntryType(medtronicUtil.medtronicPumpModel, PumpHistoryEntryType.TempBasalCombined)
+            addDecodedData("Object", TempBasalPair(rate, false, durationMinutes))
+        }
+
+    @Test
     fun processBgReceived_WithMgdl() {
 
-        val unitToTest = MedtronicHistoryData(aapsLogger, preferences, rh, medtronicUtil, decoder, medtronicPumpStatus, pumpSync, pumpSyncStorage, uiInteraction, profileUtil)
+        val unitToTest = MedtronicHistoryData(aapsLogger, preferences, rh, medtronicUtil, decoder, medtronicPumpStatus, pumpSync, pumpSyncStorage, uiInteraction, profileUtil, org.mockito.kotlin.mock())
 
         val glucoseMgdl = 175
 
@@ -139,7 +178,7 @@ class MedtronicHistoryDataUTest : MedtronicTestBase() {
     @Test
     fun processBgReceived_WithMmol() {
 
-        val unitToTest = MedtronicHistoryData(aapsLogger, preferences, rh, medtronicUtil, decoder, medtronicPumpStatus, pumpSync, pumpSyncStorage, uiInteraction, profileUtil)
+        val unitToTest = MedtronicHistoryData(aapsLogger, preferences, rh, medtronicUtil, decoder, medtronicPumpStatus, pumpSync, pumpSyncStorage, uiInteraction, profileUtil, org.mockito.kotlin.mock())
         val glucoseMgdl = 180
         val glucoseMmol = 10.0
 

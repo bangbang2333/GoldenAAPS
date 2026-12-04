@@ -22,7 +22,11 @@ class CharacteristicWriteOperation(private val aapsLogger: AAPSLogger, val gatt:
     @Suppress("deprecation")
     override fun execute(comm: RileyLinkBLE) {
         characteristic.setValue(value)
-        gatt.writeCharacteristic(characteristic)
+        if (!gatt.writeCharacteristic(characteristic)) {
+            aapsLogger.error(LTag.PUMPBTCOMM, "Failed to start gatt write operation")
+            failed = true
+            return
+        }
         // wait here for callback to notify us that value was written.
         try {
             val didAcquire = operationComplete.tryAcquire(getGattOperationTimeout_ms().toLong(), TimeUnit.MILLISECONDS)
@@ -41,7 +45,7 @@ class CharacteristicWriteOperation(private val aapsLogger: AAPSLogger, val gatt:
     }
 
     // This will be run on the IBinder thread
-    override fun gattOperationCompletionCallback(uuid: UUID, value: ByteArray) {
+    override fun gattOperationCompletionCallback(uuid: UUID, value: ByteArray, status: Int) {
         if (characteristic.uuid != uuid) {
             aapsLogger.error(
                 LTag.PUMPBTCOMM, String.format(
@@ -49,7 +53,10 @@ class CharacteristicWriteOperation(private val aapsLogger: AAPSLogger, val gatt:
                     lookup(characteristic.uuid), lookup(uuid)
                 )
             )
+            failed = true
+            operationComplete.release()
+            return
         }
-        operationComplete.release()
+        super.gattOperationCompletionCallback(uuid, value, status)
     }
 }

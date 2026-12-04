@@ -82,5 +82,5 @@
     <string name="pump_time_updated">Pumpa idő frissítve</string>
     <string name="set_neutral_temps_title">Semleges átmeneti bázis beállítása</string>
     <string name="set_neutral_temps_summary">Ha be van kapcsolva, akkor minden óra végén törli az átmeneti bázist. Ez a módszer segíthet elkerülni bizonyos pumpákon az óránkénti hangjelzést/rezgést.</string>
-    <string name="mdt_tbr_remaining">%1$.1f E/ó (%2$d perc van hátra)</string>
+    <string name="mdt_tbr_remaining">%1$.2f E/ó (%2$d perc van hátra)</string>
 </resources>

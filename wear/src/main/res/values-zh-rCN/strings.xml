@@ -145,4 +145,10 @@
     <string name="increment">增加</string>
     <string name="decrement">减少</string>
     <string name="no_iob_u">--U</string>
+
+    <!-- Reused verified Chinese translations from the previous local branch. -->
+    <string name="digitalstyle_pref_your_color">您的颜色：</string>
+    <string name="digitalstyle_pref_your_color_opacity">您的颜色透明度：</string>
+    <string name="digitalstyle_pref_your_color_saturation">您的颜色饱和度：</string>
+    <string name="digitalstyle_pref_your_style">您的样式：</string>
 </resources>

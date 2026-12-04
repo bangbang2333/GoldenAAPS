@@ -4,6 +4,7 @@ import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.plugin.ActivePlugin
 import app.aaps.core.interfaces.pump.BolusProgressData
+import app.aaps.core.interfaces.pump.BolusPreparation
 import app.aaps.core.interfaces.pump.DetailedBolusInfo
 import app.aaps.core.interfaces.pump.PumpEnactResult
 import app.aaps.core.interfaces.queue.Callback
@@ -20,7 +21,8 @@ class CommandBolus(
     private val detailedBolusInfo: DetailedBolusInfo,
     override val callback: Callback?,
     type: Command.CommandType,
-    private val carbsRunnable: Runnable
+    private val carbsRunnable: Runnable,
+    private val sessionScopedProgress: Boolean = false
 ) : Command {
 
     @Inject lateinit var aapsLogger: AAPSLogger
@@ -39,8 +41,12 @@ class CommandBolus(
     override fun execute() {
         val r = activePlugin.activePump.deliverTreatment(detailedBolusInfo)
         if (r.success) carbsRunnable.run()
-        BolusProgressData.bolusEnded = true
-        rxBus.send(EventDismissBolusProgressIfRunning(r.success, detailedBolusInfo.id))
+        val completeProgress = {
+            BolusProgressData.markEnded(detailedBolusInfo.id, sessionScopedProgress)
+            rxBus.send(EventDismissBolusProgressIfRunning(r.success, detailedBolusInfo.id))
+        }
+        if ((activePlugin.activePump as? BolusPreparation)?.deferBolusProgressCompletion(detailedBolusInfo.id, completeProgress) != true)
+            completeProgress()
         aapsLogger.debug(LTag.PUMPQUEUE, "Result success: ${r.success} enacted: ${r.enacted}")
         callback?.result(r)?.run()
     }

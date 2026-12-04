@@ -1,6 +1,7 @@
 package app.aaps.ui.activities
 
 import android.os.Bundle
+import androidx.appcompat.app.AlertDialog
 import app.aaps.core.data.model.TE
 import app.aaps.core.data.ue.Action
 import app.aaps.core.data.ue.Sources
@@ -10,10 +11,12 @@ import app.aaps.core.interfaces.db.PersistenceLayer
 import app.aaps.core.interfaces.utils.DateUtil
 import app.aaps.core.keys.BooleanKey
 import app.aaps.core.keys.interfaces.Preferences
+import app.aaps.core.objects.extensions.EXTRA_BOLUS_FAILURE_NOTICE
 import app.aaps.core.objects.extensions.asAnnouncement
 import app.aaps.core.ui.activities.TranslatedDaggerAppCompatActivity
 import app.aaps.ui.alertDialogs.ErrorDialog
 import app.aaps.ui.services.AlarmSoundService
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.reactivex.rxjava3.disposables.CompositeDisposable
 import io.reactivex.rxjava3.kotlin.plusAssign
 import javax.inject.Inject
@@ -26,10 +29,20 @@ class ErrorHelperActivity : TranslatedDaggerAppCompatActivity() {
     @Inject lateinit var config: Config
 
     private val disposable = CompositeDisposable()
+    private var bolusNotice: AlertDialog? = null
 
     @Override
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        intent.getStringExtra(EXTRA_BOLUS_FAILURE_NOTICE)?.let { message ->
+            bolusNotice = MaterialAlertDialogBuilder(this, app.aaps.core.ui.R.style.DialogTheme)
+                .setTitle(app.aaps.core.ui.R.string.bolus)
+                .setMessage(message)
+                .setCancelable(false)
+                .setPositiveButton(app.aaps.core.ui.R.string.ok) { _, _ -> finish() }
+                .show()
+            return
+        }
         val errorDialog = ErrorDialog()
         errorDialog.helperActivity = this
         errorDialog.status = intent.getStringExtra(AlarmSoundService.STATUS) ?: ""
@@ -49,6 +62,7 @@ class ErrorHelperActivity : TranslatedDaggerAppCompatActivity() {
     }
 
     override fun onDestroy() {
+        bolusNotice?.dismiss()
         super.onDestroy()
         disposable.clear()
     }

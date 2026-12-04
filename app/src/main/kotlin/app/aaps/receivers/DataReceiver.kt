@@ -41,6 +41,11 @@ open class DataReceiver : DaggerBroadcastReceiver() {
 
     @VisibleForTesting
     fun processIntent(context: Context, intent: Intent) {
+        // LoopBridge sends both Ottai actions so it can support different AAPS variants.
+        // This international/open-source variant must ignore the China compatibility action.
+        // LoopBridge targets this receiver explicitly, so the manifest filter alone cannot
+        // enforce the boundary.
+        if (intent.action == Intents.OTTAI_APP_CN) return
         val bundle = intent.extras ?: return
         aapsLogger.debug(LTag.CORE, "onReceive ${intent.action} ${BundleLogger.log(bundle)}")
         when (intent.action) {
@@ -76,8 +81,7 @@ open class DataReceiver : DaggerBroadcastReceiver() {
                         it.copyString("data", bundle)
                     }.build()).build()
 
-            Intents.OTTAI_APP, Intents.OTTAI_APP_CN,
-            Intents.SYAI_APP                          ->
+            Intents.OTTAI_APP, Intents.SYAI_APP      ->
                 OneTimeWorkRequest.Builder(SyaiPlugin.SyaiWorker::class.java)
                     .setInputData(Data.Builder().also {
                         it.copyString("collection", bundle)

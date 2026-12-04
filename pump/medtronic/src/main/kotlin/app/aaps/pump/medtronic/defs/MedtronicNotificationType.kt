@@ -19,6 +19,11 @@ enum class MedtronicNotificationType(
     PumpWrongTBRTypeSet(R.string.medtronic_error_pump_wrong_tbr_type_set, Notification.URGENT),  //
     PumpWrongMaxBolusSet(R.string.medtronic_error_pump_wrong_max_bolus_set, Notification.NORMAL),  //
     PumpWrongMaxBasalSet(R.string.medtronic_error_pump_wrong_max_basal_set, Notification.NORMAL),  //
+    BolusDeliveryUncertain(
+        Notification.MEDTRONIC_UNCERTAIN_BOLUS,
+        R.string.medtronic_notification_bolus_delivery_uncertain,
+        Notification.URGENT
+    ),
     PumpWrongTimeUrgent(R.string.medtronic_notification_check_time_date, Notification.URGENT),
     PumpWrongTimeNormal(R.string.medtronic_notification_check_time_date, Notification.NORMAL),
     TimeChangeOver24h(
