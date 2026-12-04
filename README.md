@@ -19,7 +19,7 @@
   - 完善多处简体中文翻译与美敦力历史记录中文格式化展示；
   - 修复缺失 Git 元数据时可能导致的启动崩溃；
   - 默认跳过新手目标（Objectives）锁定步骤，方便有经验的闭环用户直接配置使用（`skipObjectives = true`）；
-  - 保留官方 `AAPS` 应用图标，应用名称为 `GoldenAAPS`，包名保持 `info.nightscout.androidaps`。
+  - 保留官方 `AAPS` 应用图标，应用名称为 `GoldenAAPS`，采用独立包名 `info.nightscout.goldenaaps`（可与原版 AndroidAPS 并存安装，不会覆盖原有 AAPS 与数据），且所有广播 Action 名称保持原版完全一致。
 
 ---
 

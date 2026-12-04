@@ -105,7 +105,7 @@ android {
     productFlavors {
         create("full") {
             isDefault = true
-            applicationId = "info.nightscout.androidaps"
+            applicationId = "info.nightscout.goldenaaps"
             dimension = "standard"
             resValue("string", "app_name", "GoldenAAPS")
             versionName = Versions.appVersion

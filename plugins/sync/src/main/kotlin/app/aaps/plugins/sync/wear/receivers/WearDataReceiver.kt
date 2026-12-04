@@ -52,7 +52,7 @@ open class WearDataReceiver : DaggerBroadcastReceiver() {
 
     companion object {
 
-        const val PERMISSION = "app.aaps.weardata.permission"
+        const val PERMISSION = "info.nightscout.goldenaaps.weardata.permission"
         const val CLIENT = "client"
         const val DATA = "data"
     }

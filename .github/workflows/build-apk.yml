@@ -2,15 +2,6 @@ name: Build GoldenAAPS APK
 
 on:
   workflow_dispatch:
-    inputs:
-      build_type:
-        description: "选择打包类型（fullRelease 为正式优化包；未配置签名 Secrets 时自动生成临时签名以便直接安装）"
-        required: true
-        default: "fullRelease"
-        type: choice
-        options:
-          - fullRelease
-          - fullDebug
 
 jobs:
   build:
@@ -30,8 +21,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare signing config for release build
-        if: ${{ inputs.build_type == 'fullRelease' }}
+      - name: Prepare signing config
         env:
           SECRET_STORE_B64: ${{ secrets.RELEASE_STORE_BASE64 }}
           SECRET_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
@@ -45,7 +35,6 @@ jobs:
             echo "RELEASE_STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> "$GITHUB_ENV"
             echo "RELEASE_KEY_ALIAS=$SECRET_KEY_ALIAS" >> "$GITHUB_ENV"
             echo "RELEASE_KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
-            echo "Using custom signing keystore from repository secrets."
           else
             keytool -genkeypair -v \
               -keystore "$KEYSTORE_PATH" \
@@ -60,20 +49,14 @@ jobs:
             echo "RELEASE_STORE_PASSWORD=goldenaaps" >> "$GITHUB_ENV"
             echo "RELEASE_KEY_ALIAS=goldenaaps" >> "$GITHUB_ENV"
             echo "RELEASE_KEY_PASSWORD=goldenaaps" >> "$GITHUB_ENV"
-            echo "No signing secrets configured; generated a temporary keystore so the APK can be installed directly."
           fi
 
-      - name: Build fullRelease APK
-        if: ${{ inputs.build_type == 'fullRelease' }}
+      - name: Build APK
         run: ./gradlew :app:assembleFullRelease
-
-      - name: Build fullDebug APK
-        if: ${{ inputs.build_type == 'fullDebug' }}
-        run: ./gradlew :app:assembleFullDebug
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GoldenAAPS-${{ inputs.build_type }}-APK
-          path: app/build/outputs/apk/full/**/*.apk
+          name: GoldenAAPS-APK
+          path: app/build/outputs/apk/full/release/*.apk
           if-no-files-found: error
