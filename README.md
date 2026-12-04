@@ -16,6 +16,7 @@
   - 增加 SMB 间隔保护与队列状态反馈，隔离投递异常通知，保持治疗时间线反馈一致；
   - 去重闭环助手（LoopBridge）兼容广播，避免重复读数干扰。
 - **中文界面与日常体验优化**
+  - 美敦力泵页面采用**金色泵外观与流光闪烁动画**；
   - 完善多处简体中文翻译与美敦力历史记录中文格式化展示；
   - 修复缺失 Git 元数据时可能导致的启动崩溃；
   - 默认跳过新手目标（Objectives）锁定步骤，方便有经验的闭环用户直接配置使用（`skipObjectives = true`）；
@@ -30,7 +31,7 @@
 1. 点击本页面右上角的 **Fork**，把仓库复刻到你自己的 GitHub 账号下。
 2. 打开你自己 Fork 后的仓库，点击顶部菜单 **Actions**（若提示启用 Workflows，点击绿色按钮启用）。
 3. 在左侧选择 **Build GoldenAAPS APK**，点击右侧 **Run workflow** 开始云端编译（首次约需 5～10 分钟）。
-4. 构建完成后，点进运行记录，在底部 **Artifacts** 下载 `GoldenAAPS-fullRelease-APK`，解压后即可安装到 Android 手机。
+4. 构建完成后，点进运行记录，在底部 **Artifacts** 下载 `GoldenAAPS-APK`，解压后即可安装到 Android 手机。
 
 > **覆盖升级小提示**：如未配置签名 Secrets，云端会自动生成临时签名以便直接安装；如希望以后每次同步更新都能**直接覆盖安装并保留数据**，可在自己 Fork 仓库的 **Settings → Secrets and variables → Actions** 中添加以下 4 个 Secrets：
 > - `RELEASE_STORE_BASE64`（`.jks` 文件的 Base64 文本）
